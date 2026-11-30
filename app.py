@@ -25,6 +25,9 @@ st.markdown('''<style>
 SITES={'Serracapriola Wind':'Wind'}
 PAGES=['Home','Archivio documentale','Sinottici','Checklist mezzi','Sopralluoghi HSE','Gestionale CSE','Induction','Pre-Job Check','Action Tracker','Eventi HSE','Toolbox Talk','Dashboard','Amministrazione cantiere','Configurazione']
 COLS=['Impresa','Attività','Area','Inizio','Fine','Lavoratori','Mezzi','POS']
+PLAN_EXTRA=['PSC','Attrezzature','PtW','Pre Job Check','Preposti','Alto rischio','Prescrizioni CSE']
+PLAN_DAYS=['Lun','Mar','Mer','Gio','Ven','Sab','Dom']
+PLAN_IMPORT=COLS+PLAN_EXTRA+PLAN_DAYS
 TODAY=date.today(); MON=TODAY-timedelta(days=TODAY.weekday())
 QUESTIONS={'Scavi':['Protezione contro franamenti verificata?','Accessi allo scavo adeguati?','Sottoservizi identificati?'],'Sollevamenti':['Piano di sollevamento disponibile?','Area di manovra segregata?','Accessori di sollevamento verificati?'],'Elettrico':['Misure contro il rischio elettrico verificate?','Procedure applicabili disponibili?']}
 GENERAL=['Pre-job effettuato?','Area delimitata e segnalata?','DPI appropriati utilizzati?','Attività coerente con POS?']
@@ -61,6 +64,38 @@ QUESTIONS.update({
  'Lavori meccanici':['Componenti stabilizzati e energie isolate dove necessario?','Zone di schiacciamento e utensili gestiti?'],
  'Lavoro notturno':['Illuminazione, visibilità e comunicazioni adeguate?','Organizzazione emergenze e affaticamento valutate?'],
  'Altro':[]})
+
+# Libreria specialistica v0.8: domande proposte da validare con PSC/POS.
+SPECIALIST_CHECKS = {'Scavi': ['Il tracciamento dei sottoservizi è riportato sul terreno e condiviso con il manovratore?', 'La configurazione effettiva delle pareti corrisponde alla soluzione di protezione prevista?', 'Materiali di risulta e mezzi sono tenuti fuori dalla fascia di rispetto del ciglio definita?', 'Sono presenti accessi sicuri e vie di uscita per chi opera nello scavo?', 'Dopo pioggia o variazioni del terreno sono state ripetute le verifiche di stabilità?', 'È impedita la presenza di persone nel raggio di azione della benna?'], 'Armatura fondazioni e anchor cage': ['I ferri e la gabbia sono stabilizzati prima dello sgancio dei mezzi di sollevamento?', 'I punti di aggancio della gabbia sono quelli previsti dal piano di movimentazione?', 'La posa dei ferri avviene evitando la permanenza sotto carichi sospesi?', 'Le barre sporgenti sono protette contro infilzamento e urti?', 'Sono disponibili passerelle e accessi sicuri all’interno della fondazione?', 'Il serraggio e il bloccaggio provvisorio sono verificati prima di rimuovere i sostegni?', 'La zona di interferenza fra ferraioli, gru e mezzi è controllata dal preposto?'], 'Casseratura e disarmo': ['Il montaggio rispetta la sequenza e la configurazione previste dal progetto della casseratura?', 'Tiranti, puntelli, appoggi e controventi sono integri e correttamente posizionati?', 'Gli elementi sono stabilizzati prima dello sgancio della gru?', 'Le postazioni di montaggio e disarmo dispongono di protezione contro la caduta?', 'Il disarmo avviene solo dopo verifica delle condizioni e autorizzazione prevista?', 'Sono interdette le zone di possibile caduta o ribaltamento dei pannelli?'], 'Getto calcestruzzo con autopompa': ['Il piazzamento dell’autopompa e la portanza del terreno sono stati verificati?', 'Gli stabilizzatori sono configurati secondo le istruzioni della macchina?', 'Il braccio della pompa mantiene le distanze dalle linee e parti elettriche attive previste?', 'Tubazioni, giunti e terminali risultano integri e correttamente assicurati?', 'È gestito il rischio di colpo di frusta del terminale durante avvio, blocco e ripresa del getto?', 'È impedita la presenza di persone sotto il braccio o in zone di manovra pericolose?', 'La pulizia della tubazione avviene in area segregata secondo procedura?', 'Sono previsti DPI e mezzi di lavaggio in caso di contatto con cemento fresco?', 'Le autobetoniere accedono e manovrano secondo percorsi e segnali concordati?'], 'Elettrico AT/MT – lavori fuori tensione': ['L’impianto e i confini della zona di lavoro sono identificati univocamente?', 'Le figure responsabili e la consegna dell’impianto risultano formalizzate secondo procedura?', 'Sono individuate tutte le possibili alimentazioni, incluse quelle di ritorno?', 'Il sezionamento e la protezione contro la richiusura sono stati verificati dalle figure competenti?', 'La verifica di assenza tensione risulta effettuata con metodo e strumenti idonei?', 'Le messe a terra e in cortocircuito previste risultano applicate e mantenute?', 'Le parti attive adiacenti sono identificate e le misure di protezione applicate?', 'È gestita la restituzione dell’impianto e la rimozione controllata dei dispositivi?'], 'Elettrico BT e quadri': ['Sono identificati circuito, quadro e fonti di energia, anche ausiliarie o di ritorno?', 'La modalità di lavoro elettrico è definita e gli addetti possiedono le attribuzioni necessarie?', 'I dispositivi di sezionamento e blocco sono identificati e applicati secondo procedura?', 'Gli strumenti di verifica e i DPI elettrici sono idonei e controllati?', 'Sono protette le parti attive adiacenti accessibili durante il lavoro?', 'Sono gestiti l’arco elettrico, i ripristini e le prove secondo la procedura applicabile?'], 'Lavori in prossimità di parti elettriche attive': ['Tensione nominale e parti attive accessibili sono note e identificate?', 'Le distanze applicabili sono determinate per persone, utensili, mezzi e carichi?', 'Sono valutati sbraccio, oscillazioni, sollevamento e possibili errori di manovra?', 'Barriere, delimitazioni e misure organizzative previste sono installate?', 'Sono definiti i limiti operativi e le modalità di sorveglianza?', 'Sono state valutate condizioni meteo e variazioni della configurazione impiantistica?'], 'Sollevamenti complessi e tandem lift': ['Il piano specifico identifica peso, baricentro, configurazione e accessori?', 'Sono verificate portanza e reazioni agli stabilizzatori nelle posizioni previste?', 'La configurazione delle gru corrisponde alle condizioni del piano?', 'I ruoli di segnalatore, imbracatore e coordinatore sono assegnati?', 'I limiti meteo e le modalità di arresto sono definiti e monitorati?', 'Il percorso del carico e le zone interdette sono mantenuti liberi?', 'Sono gestiti trasferimenti di carico e comunicazioni fra operatori?', 'Gli accessori di presa sono identificati, compatibili e verificati?'], 'Posa e tiro cavi AT/MT/BT': ['Bobine, cavalletti e dispositivi di frenatura sono dimensionati e stabilizzati?', 'Argano, calze di tiro e rulli sono compatibili con le forze previste?', 'Sono individuate e segregate le zone di tiro, rinvio e possibile rottura?', 'Gli addetti comunicano con un sistema concordato e possono arrestare il tiro?', 'Sono protetti i punti di schiacciamento presso imbocchi e rulli?', 'Sono gestiti accessi a pozzetti, movimentazione bobine e interferenze elettriche?'], 'Installazione e connessione batterie BESS': ['Il modello dei rack e le istruzioni del costruttore sono identificati?', 'I circuiti DC e le possibili energie residue sono considerati nella procedura?', 'Sono previsti protezione contro cortocircuiti e utensili idonei?', 'Le batterie presentano assenza di danni visibili, deformazioni o perdite?', 'Sono applicate le misure previste per incendio, gas e possibile propagazione termica?', 'Le aree di installazione e i percorsi di evacuazione sono liberi?', 'Sono definite le modalità di isolamento e gestione di unità anomale?'], 'Montaggio tracker e infissione pali FV': ['Sono verificati tracciamento, sottoservizi e stabilità del mezzo battipalo?', 'È segregata la zona di infissione e di movimentazione dei pali?', 'Sono gestite le parti mobili e i punti di cesoiamento dei tracker?', 'Le strutture sono stabilizzate nelle fasi intermedie di montaggio?', 'Sono rispettate le condizioni meteo previste per montaggio e movimentazione?', 'Le prove di movimento avvengono con area libera e comunicazioni concordate?'], 'Montaggio torre, navicella e pale': ['La sequenza di montaggio e la configurazione di sollevamento sono quelle previste?', 'Sono verificati limiti vento specifici per componente e fase?', 'Le zone di esclusione tengono conto di rotazione e ingombro del carico?', 'È verificato il fissaggio temporaneo prima dello sgancio?', 'Sono disponibili accessi protetti e piano di recupero dalla torre/navicella?', 'Gli utensili in quota sono assicurati contro la caduta?', 'Sono gestite le interferenze con squadre a terra e montatori?'], 'Lavori a caldo': ['Il permesso applicabile identifica area, durata e attività effettiva?', 'Materiali combustibili sono rimossi o protetti anche sul lato opposto della lavorazione?', 'Bombole e tubazioni sono protette e i dispositivi di sicurezza verificati?', 'Sono disponibili presidi antincendio e sorveglianza prevista durante e dopo il lavoro?', 'Fumi, ventilazione e protezione degli addetti e dei terzi sono gestiti?', 'Sono segregati scintille e proiezioni rispetto alle lavorazioni vicine?'], 'Spazi confinati': ['Lo spazio e le condizioni di accesso sono identificati nella procedura?', 'Sono verificati requisiti di qualificazione e autorizzazione degli addetti?', 'Le misure atmosferiche e il monitoraggio sono eseguiti secondo procedura?', 'Le energie e gli ingressi di sostanze sono isolati secondo piano?', 'La persona di sorveglianza esterna e le comunicazioni sono presenti?', 'Il recupero è pianificato e i dispositivi previsti sono disponibili e verificati?', 'Sono definite le condizioni di evacuazione e interruzione immediata?'], 'Altro': []}
+for _category, _questions in SPECIALIST_CHECKS.items():
+    QUESTIONS[_category] = list(dict.fromkeys(QUESTIONS.get(_category, []) + _questions))
+
+
+for _category, _questions in {'Allestimento e viabilità': ['Sono individuati accessi carrabili, pedonali e punti di raccolta?', 'La segnaletica corrisponde al layout aggiornato?', 'Sono presenti barriere nei punti di attraversamento e nelle zone di retromarcia?', 'Le condizioni del fondo, drenaggio e visibilità sono verificate dopo le intemperie?', 'Sono mantenuti accessi per i soccorsi e mezzi antincendio?'], 'Movimento terra e rilevati': ['Le aree di scarico e compattazione sono separate dalle altre squadre?', 'La stabilità del rilevato e la distanza dal bordo sono valutate prima delle manovre?', 'Il manovratore ha visibilità sufficiente o assistenza prevista?', 'Sono controllati i rischi di ribaltamento su pendenze e fondo cedevole?', 'È gestito il rischio di polvere e perdita di visibilità?'], 'Demolizioni': ['È disponibile la sequenza di demolizione prevista dalla documentazione applicabile?', 'Sono individuati materiali pericolosi e impianti da isolare?', 'Le strutture adiacenti e la stabilità durante ogni fase sono verificate?', 'Il mezzo opera su piano idoneo e fuori dalle zone di crollo?', 'Sono previsti contenimento polveri e rimozione controllata dei detriti?'], 'Lavori in quota e coperture': ['I bordi, le aperture e le superfici fragili sono individuati e protetti?', 'La scelta di protezioni collettive e individuali è coerente con la lavorazione?', 'Il tirante d’aria e il rischio pendolo sono valutati dove si utilizzano sistemi anticaduta?', 'Sono verificati accessi, ancoraggi e compatibilità dei componenti?', 'Utensili e materiali sono trattenuti e la zona sottostante protetta?', 'Il piano di recupero è attuabile con le risorse presenti?'], 'Ponteggi e trabattelli': ['Sono disponibili documenti, schemi e verifiche previsti per la configurazione effettiva?', 'Appoggi, stabilizzatori, ancoraggi e verticalità risultano controllati?', 'Gli impalcati sono completi e dotati di parapetti e fermapiedi?', 'L’accesso è interno o comunque conforme alla configurazione prevista?', 'Sono rispettati carichi, condizioni meteo e limiti di utilizzo?', 'Montaggio, modifica e spostamento sono effettuati da personale competente secondo istruzioni?'], 'PLE': ['La macchina è idonea per altezza, sbraccio e carico richiesti?', 'Sono controllati arresti, comandi di emergenza e discesa ausiliaria?', 'La configurazione del terreno e la posizione degli stabilizzatori corrispondono alle istruzioni?', 'È gestito il rischio di intrappolamento contro strutture sovrastanti?', 'Sono identificati limiti vento e distanze dalle parti elettriche attive?', 'La persona a terra conosce i comandi e il piano di recupero?'], 'Posa moduli fotovoltaici': ['I connettori e i cavi sono integri e compatibili secondo il costruttore?', 'Sono protette le terminazioni dei circuiti DC durante montaggio e collegamento?', 'Il metodo di movimentazione evita caduta, rottura e schiacciamento dei pannelli?', 'Sono rispettate le condizioni di vento previste per la posa dei moduli?', 'Gli utensili e il serraggio sono conformi alle indicazioni di montaggio?'], 'TOC e perforazioni': ['Il tracciato e le quote dei sottoservizi sono verificati prima dell’avvio?', 'La macchina è stabilizzata e le aste movimentate con dispositivi idonei?', 'Sono impediti accessi alle zone di rotazione e trascinamento?', 'Tubi e raccordi in pressione sono controllati e protetti?', 'È gestita l’interferenza tra ingresso e uscita della perforazione?', 'Sono previste raccolta dei fanghi e azioni in caso di fuoriuscita?'], 'Prove e commissioning': ['La prova è identificata e autorizzata dalle figure responsabili?', 'I confini di prova e i circuiti interessati sono chiaramente segnalati?', 'È verificata l’assenza di personale estraneo nelle aree che possono essere energizzate?', 'Sono identificati strumenti, tensioni di prova e rischi da energia residua?', 'Sono previsti arresto, scarica e ripristino secondo procedura?', 'Il passaggio dallo stato di costruzione allo stato di impianto in servizio è comunicato?'], 'Trasporti e scarico materiali': ['Il carico è assicurato prima di rimuovere i vincoli di trasporto?', 'Il terreno di scarico è idoneo al mezzo e ai carichi?', 'Sono verificati accessori, punti di presa e stabilità del materiale?', 'Sono impediti accessi fra automezzo, carico e punti di schiacciamento?', 'Il conducente e gli addetti condividono le modalità di comunicazione?'], 'Movimentazione manuale': ['Sono valutati peso, geometria e frequenza dei sollevamenti?', 'Sono disponibili ausili appropriati quando richiesti?', 'Sono evitati sollevamenti in torsione e prese instabili?', 'La movimentazione in squadra è coordinata?', 'Le aree di deposito sono stabili e facilmente raggiungibili?'], 'Utensili e macchine da banco': ['Il disco o utensile è compatibile con materiale e velocità della macchina?', 'I ripari, interblocchi e arresti sono integri e non manomessi?', 'Sono disponibili dispositivi di spinta e bloccaggio del pezzo ove previsti?', 'Cavi, alimentazioni e protezioni elettriche risultano integri?', 'Sono gestite proiezioni, rumore, polveri e accessi di terzi?'], 'Manutenzione e riparazioni': ['Sono identificate tutte le energie elettriche, meccaniche, idrauliche e pneumatiche?', 'Sono applicati isolamento, blocco e verifica delle condizioni sicure secondo procedura?', 'Le parti sollevate sono sostenute da dispositivi idonei?', 'Sono gestiti fluidi in pressione e superfici calde?', 'Il ripristino dei ripari e la prova finale avvengono in condizioni controllate?'], 'Sostanze chimiche e rifornimenti': ['I contenitori sono identificati e le schede di sicurezza accessibili?', 'Sono separati i prodotti incompatibili e protetti da urti?', 'Sono disponibili sistemi di contenimento e kit di emergenza appropriati?', 'Durante rifornimento sono controllate sorgenti di innesco e sversamenti?', 'I DPI sono scelti in base al prodotto e alla modalità di esposizione?'], 'Asfaltatura e lavori stradali': ['Lo schema di segnalamento e deviazione corrisponde alla situazione effettiva?', 'Sono individuate zone cieche e interferenze con traffico e mezzi d’opera?', 'Sono adottate misure contro contatto con bitume e superfici calde?', 'Sono gestiti vapori, esposizione termica e idratazione?', 'Gli addetti a terra sono visibili e mantengono le distanze previste dai rulli?'], 'Rilievi, topografia e campionamenti': ['Sono identificati i punti di misura e le condizioni di accesso?', 'Gli operatori sono separati dalle manovre dei mezzi e visibili?', 'Sono valutati scarpate, terreno irregolare e vicinanza a parti attive?', 'Sono definiti contatti e modalità di soccorso in aree isolate?', 'Le attrezzature di campionamento sono integre e utilizzate secondo procedura?'], 'Vegetazione e sfalcio': ['Sono individuati ostacoli, pietre, linee e sottoservizi nell’area?', 'Sono controllati ripari e organi di taglio?', 'Le distanze di esclusione tengono conto delle proiezioni?', 'Sono gestiti pendenza del terreno, incendio e rifornimento?', 'Sono previsti DPI specifici per taglio, rumore e proiezioni?'], 'Pulizia e gestione rifiuti': ['I rifiuti sono identificati e separati secondo le modalità previste?', 'I contenitori sono integri, stabili e non sovraccarichi?', 'Sono gestiti materiali taglienti e sostanze potenzialmente pericolose?', 'Le operazioni di raccolta non interferiscono con mezzi o parti attive?', 'Sono mantenute libere vie di esodo e accessi ai presidi?'], 'Lavori meccanici': ['Sono identificati punti di schiacciamento e componenti soggetti a movimento?', 'Sono stabilizzati i componenti prima di rimuovere vincoli e fissaggi?', 'Sono utilizzati strumenti e coppie di serraggio previsti?', 'Sono gestite energie elastiche, idrauliche o pneumatiche residue?', 'Il rimontaggio dei ripari e le prove sono controllati?'], 'Lavoro notturno': ['Le aree di lavoro e i percorsi sono illuminati senza abbagliamento?', 'La segnaletica e i lavoratori sono visibili ai manovratori?', 'Sono verificati turni, pause e condizioni di affaticamento?', 'Le comunicazioni e i soccorsi sono disponibili per tutta la durata del turno?', 'È garantita illuminazione di emergenza ove necessaria?']}.items():
+    QUESTIONS[_category] = list(dict.fromkeys(QUESTIONS.get(_category, []) + _questions))
+
+INSPECTION_RELATED = {
+ 'Casserature e getti':['Casseratura e disarmo','Getto calcestruzzo con autopompa'],
+ 'Fondazioni e armature':['Armatura fondazioni e anchor cage'],
+ 'Elettrico':['Elettrico AT/MT – lavori fuori tensione','Elettrico BT e quadri','Lavori in prossimità di parti elettriche attive'],
+ 'Sollevamenti':['Sollevamenti complessi e tandem lift'],
+ 'Montaggio aerogeneratori':['Montaggio torre, navicella e pale'],
+ 'Montaggio strutture fotovoltaiche':['Montaggio tracker e infissione pali FV'],
+ 'Installazione BESS':['Installazione e connessione batterie BESS'],
+ 'Posa cavi e cavidotti':['Posa e tiro cavi AT/MT/BT'],
+ 'Montaggio SSE e apparecchiature AT/MT/BT':['Lavori in prossimità di parti elettriche attive','Sollevamenti complessi e tandem lift']}
+
+def inspection_groups(categories, custom):
+    seen=set(GENERAL); result=[('Verifiche generali',GENERAL)]
+    expanded=list(dict.fromkeys(g for c in categories for g in [c]+INSPECTION_RELATED.get(c,[])))
+    for group in expanded:
+        prompts=[q.strip() for q in custom.splitlines() if q.strip()] if group=='Altro' else QUESTIONS[group]
+        fresh=[]
+        for q in prompts:
+            if q not in seen:seen.add(q);fresh.append(q)
+        if fresh:result.append((group,fresh))
+    return result
+
 VEHICLE_GROUPS = {
  'Cabina':['Pulizia','Stato delle cinture','Estintore','Strumentazione identificata correttamente','Pedaliere in buone condizioni','Finestrini/Tergicristalli/Parabrezza/Griglie di protezione','Specchietti retrovisori','Manuale operativo disponibile sul mezzo'],
  'Impianto idraulico':['Fuoriuscita olio idraulico/Gasolio/Diesel/Aria','Sistemi di tenuta','Deterioramento tubi flessibili olio in pressione'],
@@ -273,7 +308,7 @@ with st.sidebar:
                 else:
                     st.session_state.sites[name]=new_site(tech);persist();switch_site();st.session_state.hcm_pending_site=name;st.rerun()
     page=st.radio('Navigazione',PAGES,label_visibility='collapsed',format_func=lambda p: ICONS.get(p,'')+'  '+p)
-    st.caption('v0.7 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
+    st.caption('v0.8 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
     if PASSWORD and st.button('Esci'):
         st.session_state.clear();st.rerun()
 d=st.session_state.sites[site]
@@ -361,26 +396,41 @@ def safe_cells(ws):
         for c in row:
             if c.data_type=='f': c.data_type='s'
 
+def weekly_counts(record, monday):
+    a=date.fromisoformat(str(record['Inizio'])[:10]); b=date.fromisoformat(str(record['Fine'])[:10])
+    specific=record.get('Lavoratori per data',{})
+    return [specific.get(str(day), record.get('Lavoratori','')) if a<=day<=b else '' for day in (monday+timedelta(days=i) for i in range(7))]
+
 def planning_export(rows,start,end):
-    # Provisional graphical export, until the original weekly template is supplied.
+    # One landscape A3 sheet per week, based on the supplied 19-column layout.
     from openpyxl import load_workbook
-    wb=load_workbook(BytesIO(workbook('Registro sinottico',rows,COLS)))
-    ws=wb.create_sheet('Sinottico',0)
-    days=[start+timedelta(days=i) for i in range((end-start).days)]
-    ws.append(['SINOTTICO OPERATIVO | '+site]); ws.merge_cells(start_row=1,start_column=1,end_row=1,end_column=8+len(days))
-    ws.append(['Periodo',str(start)+' – '+str(end-timedelta(days=1))]); ws.merge_cells('B2:H2')
-    ws.append(COLS+days)
-    palette=['1666AD','008C83','8A6BC0','D79A29','476C88']; colors={c:palette[i%len(palette)] for i,c in enumerate(dict.fromkeys(r['Impresa'] for r in rows))}
-    for r in rows:
-        a=date.fromisoformat(str(r['Inizio'])[:10]); b=date.fromisoformat(str(r['Fine'])[:10]); ws.append([r.get(c,'') for c in COLS]+['●' if a<=day<=b else '' for day in days]); n=ws.max_row
-        for i,day in enumerate(days,9):
-            if a<=day<=b:
-                cell=ws.cell(n,i);cell.fill=PatternFill('solid',fgColor=colors[r['Impresa']]);cell.font=Font(color='FFFFFF',bold=True);cell.alignment=Alignment(horizontal='center',vertical='center')
-    format_sheet(ws,[1,3],[24,40,20,15,15,12,30,28]+[12]*len(days))
-    for c in ws[3][8:]: c.number_format='ddd dd/mm';c.alignment=Alignment(horizontal='center',wrap_text=True)
-    for row in ws.iter_rows(min_row=4,min_col=9):
-        for c in row: c.alignment=Alignment(horizontal='center',vertical='center')
-    ws.freeze_panes='I4';ws.page_setup.orientation='landscape';ws.page_setup.paperSize=ws.PAPERSIZE_A3;ws.print_title_rows='1:3';safe_cells(ws)
+    wb=load_workbook(BytesIO(workbook('Registro sinottico',rows,PLAN_IMPORT)))
+    monday=start-timedelta(days=start.weekday()); index=0
+    headers=['Descrizione attività','Area di esecuzione','Impresa Esecutrice','Riferimento POS','Riferimento PSC','Mezzi operativi presenti','Attrezzature presenti','Nr. lavoratori previsti','','','','','','','PtW n°','Eseguito Pre Job Check','Nominativi Preposti presenti sul fronte di lavoro','Presenza di attività ad Alto Rischio:\nLavori a caldo · Lavori in quota · Rischio elettrico · Sollevamenti Complessi · Luoghi Confinati','Prescrizioni/Azioni/Richieste del CSE']
+    while monday<end:
+        ws=wb.create_sheet('Sett '+monday.strftime('%d-%m-%Y'),index);index+=1
+        ws.append(['SINOTTICO SETTIMANALE A CARICO DI OGNI IMPRESA AFFIDATARIA']);ws.merge_cells('A1:S1')
+        ws.append(['Cantiere: '+site+'   |   Settimana: '+monday.strftime('%d/%m/%Y')+' – '+(monday+timedelta(days=6)).strftime('%d/%m/%Y')]);ws.merge_cells('A2:S2')
+        ws.append(headers);ws.append(['']*7+[d+' '+(monday+timedelta(days=i)).strftime('%d/%m') for i,d in enumerate(['L','M','M','G','V','S','D'])]+['']*5)
+        for col in list(range(1,8))+list(range(15,20)):ws.merge_cells(start_row=3,start_column=col,end_row=4,end_column=col)
+        ws.merge_cells('H3:N3')
+        for r in rows:
+            if r['Inizio']>=monday+timedelta(days=7) or r['Fine']<monday:continue
+            ws.append([r.get(k,'') for k in ['Attività','Area','Impresa','POS','PSC','Mezzi','Attrezzature']]+weekly_counts(r,monday)+[r.get(k,'') for k in ['PtW','Pre Job Check','Preposti','Alto rischio','Prescrizioni CSE']])
+        for _ in range(max(0,9-(ws.max_row-4))):ws.append(['']*19)
+        last=ws.max_row
+        border=Border(left=Side(style='thin',color='4B5563'),right=Side(style='thin',color='4B5563'),top=Side(style='thin',color='4B5563'),bottom=Side(style='thin',color='4B5563'))
+        for row in ws.iter_rows(min_row=3,max_row=last,max_col=19):
+            for c in row:
+                c.border=border;c.alignment=Alignment(horizontal='center' if c.row<=4 or 8<=c.column<=14 else 'left',vertical='center',wrap_text=True);c.font=Font(name='Calibri',size=10,bold=c.row<=4)
+                if c.row<=4:c.fill=PatternFill('solid',fgColor='87CEEB' if c.column==19 else 'FFC000')
+        for i,w in enumerate([23,18,24,17,17,23,22]+[7]*7+[12,16,24,37,29],1):ws.column_dimensions[get_column_letter(i)].width=w
+        ws.row_dimensions[1].height=30;ws.row_dimensions[2].height=23;ws.row_dimensions[3].height=80;ws.row_dimensions[4].height=25
+        for i in range(5,last+1):ws.row_dimensions[i].height=40
+        ws['A1'].font=Font(bold=True,size=15,color='123D58');ws['A1'].alignment=Alignment(horizontal='center',vertical='center');ws['A2'].font=Font(bold=True,color='123D58')
+        ws.append(['N.B. La programmazione non costituisce autorizzazione operativa. Verificare le prescrizioni contrattuali e ottenere le autorizzazioni richieste prima dell’avvio o di ogni variazione.']);ws.merge_cells(start_row=last+1,start_column=1,end_row=last+1,end_column=19);ws.cell(last+1,1).alignment=Alignment(wrap_text=True,vertical='center');ws.row_dimensions[last+1].height=36
+        ws.freeze_panes='H5';ws.sheet_view.showGridLines=False;ws.sheet_properties.pageSetUpPr.fitToPage=True;ws.page_setup.orientation='landscape';ws.page_setup.paperSize=ws.PAPERSIZE_A3;ws.page_setup.fitToWidth=1;ws.page_setup.fitToHeight=0;ws.print_title_rows='1:4';ws.print_area=f'A1:S{last+1}';safe_cells(ws)
+        monday+=timedelta(days=7)
     return sheet_bytes(wb)
 
 def vehicle_export(record):
@@ -490,19 +540,23 @@ elif page=='Sinottici':
             for i,a in enumerate(df.to_dict('records')):
                 for b in df.iloc[i+1:].to_dict('records'):
                     if a['Area']==b['Area'] and a['Impresa']!=b['Impresa'] and max(a['Inizio'],b['Inizio'])<=min(a['Fine'],b['Fine']): st.warning(f"Potenziale sovrapposizione: {a['Area']} · {a['Impresa']} / {b['Impresa']}")
-            st.dataframe(df[COLS],hide_index=True,use_container_width=True)
+            st.dataframe(df[[c for c in COLS+PLAN_EXTRA if c in df.columns]],hide_index=True,use_container_width=True)
         else: st.info('Nessuna attività nel periodo selezionato.')
     selected_rows=[r for r in d['planning'] if (not companies or r['Impresa'] in companies) and r['Inizio']<end and r['Fine']>=start]
-    st.download_button('⬇ Scarica sinottico grafico del periodo',planning_export(selected_rows,start,end),'sinottico_periodo.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    download('Registro completo sinottici',d['planning'],'planning',COLS)
+    st.download_button('⬇ Scarica sinottico settimanale · formato A3',planning_export(selected_rows,start,end),'sinottico_periodo.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    download('Registro completo sinottici',d['planning'],'planning',COLS+PLAN_EXTRA+['Lavoratori per data'])
     with st.expander('Aggiungi attività'):
         with st.form(site+'::planning'):
             company=company_input(); activity=st.text_input('Attività'); area=st.text_input('Area'); begin=st.date_input('Inizio',ref); finish=st.date_input('Fine',ref); workers=st.number_input('Numero lavoratori',min_value=0,step=1); machines=st.text_input('Mezzi'); pos=st.text_input('Riferimento POS')
+            a,b,c=st.columns(3); psc=a.text_input('Riferimento PSC'); equipment=b.text_input('Attrezzature presenti'); ptw=c.text_input('PtW n°')
+            a,b=st.columns(2); pre=a.selectbox('Eseguito Pre Job Check',['','Sì','No','N/A']); supervisors=b.text_input('Nominativi preposti presenti sul fronte')
+            high=st.multiselect('Attività ad alto rischio',['Lavori a caldo','Lavori in quota','Rischio elettrico','Sollevamenti Complessi','Luoghi Confinati']); prescriptions=st.text_area('Prescrizioni / azioni / richieste CSE')
+            st.caption('Il numero lavoratori sopra si applica ai giorni compresi tra inizio e fine. Per modificare i singoli giorni usa il pannello Dettaglio attività salvate.')
             if st.form_submit_button('Salva attività'):
                 if not company or not activity.strip() or not area.strip() or finish<begin: st.error('Compilare attività e area; verificare le date.')
-                else: d['planning'].append(dict(zip(COLS,[company,activity.strip(),area.strip(),begin,finish,workers,machines,pos]))); persist(); st.rerun()
+                else: d['planning'].append({**dict(zip(COLS,[company,activity.strip(),area.strip(),begin,finish,workers,machines,pos])),**dict(zip(PLAN_EXTRA,[psc,equipment,ptw,pre,supervisors,', '.join(high),prescriptions]))}); persist(); st.rerun()
     with st.expander('Importa sinottico Excel'):
-        buffer=BytesIO();pd.DataFrame(columns=COLS).to_excel(buffer,index=False);st.download_button('Scarica modello Excel',buffer.getvalue(),'modello_sinottico.xlsx')
+        buffer=BytesIO();pd.DataFrame(columns=PLAN_IMPORT).to_excel(buffer,index=False);st.download_button('Scarica modello Excel',buffer.getvalue(),'modello_sinottico.xlsx')
         upload=st.file_uploader('File Excel conforme al modello',type=['xlsx'])
         if upload and st.button('Valida e importa'):
             try:
@@ -515,9 +569,34 @@ elif page=='Sinottici':
                     if len(matches)!=1:raise ValueError('Impresa non censita o ambigua: '+str(r.Impresa)+'. Verificare Amministrazione cantiere.')
                     a=pd.to_datetime(r.Inizio,errors='raise').date();b=pd.to_datetime(r.Fine,errors='raise').date();n=float(r.Lavoratori)
                     if b<a or n<0 or not n.is_integer():raise ValueError('Date o numero lavoratori non validi')
-                    batch.append(dict(zip(COLS,[matches[0],str(r.Attività).strip(),str(r.Area).strip(),a,b,int(n),'' if pd.isna(r.Mezzi) else str(r.Mezzi),'' if pd.isna(r.POS) else str(r.POS)])))
+                    entry=dict(zip(COLS,[matches[0],str(r.Attività).strip(),str(r.Area).strip(),a,b,int(n),'' if pd.isna(r.Mezzi) else str(r.Mezzi),'' if pd.isna(r.POS) else str(r.POS)]))
+                    for field in PLAN_EXTRA:
+                        if field in frame.columns and not pd.isna(r[field]):entry[field]=str(r[field])
+                    overrides={}
+                    for j,field in enumerate(PLAN_DAYS):
+                        if field not in frame.columns or pd.isna(r[field]):continue
+                        value=float(r[field]); day=a-timedelta(days=a.weekday())+timedelta(days=j)
+                        if value<0 or not value.is_integer():raise ValueError('Numero lavoratori giornaliero non valido')
+                        if a<=day<=b:overrides[str(day)]=int(value)
+                    if overrides:entry['Lavoratori per data']=overrides
+                    batch.append(entry)
                 d['planning'].extend([r for r in batch if r not in d['planning']]);st.success('Importazione completata.');persist();st.rerun()
             except Exception as e:st.error(f'Importazione annullata: {e}')
+    with st.expander('✏️ Dettaglio attività salvate · campi sinottico e presenze giornaliere'):
+        if d['planning']:
+            i=st.selectbox('Attività da integrare',range(len(d['planning'])),format_func=lambda i: str(d['planning'][i]['Attività'])+' · '+str(d['planning'][i]['Area'])+' · '+str(d['planning'][i]['Impresa']),key=site+'::planedit')
+            r=d['planning'][i]; week=st.date_input('Settimana da integrare',ref,key=site+'::editweek'); monday=week-timedelta(days=week.weekday())
+            with st.form(site+'::planedit'+str(i)+str(monday)):
+                values={field:st.text_input(field,str(r.get(field,''))) for field in PLAN_EXTRA}
+                daily={}; cols=st.columns(7)
+                for j,col in enumerate(cols):
+                    day=monday+timedelta(days=j)
+                    if r['Inizio']<=day<=r['Fine']:
+                        daily[str(day)]=col.number_input(PLAN_DAYS[j]+' '+day.strftime('%d/%m'),min_value=0,value=int(r.get('Lavoratori per data',{}).get(str(day),r['Lavoratori'])),step=1)
+                    else:col.caption(PLAN_DAYS[j]+' — fuori periodo')
+                if st.form_submit_button('Salva dettaglio attività'):
+                    r.update(values);r['Lavoratori per data']={**r.get('Lavoratori per data',{}),**daily};persist();st.rerun()
+        else:st.info('Nessuna attività da integrare.')
 elif page=='Induction':
     st.subheader('Registro induction lavoratori')
     st.caption('Intestazione sessione, elenco partecipanti e spazio firma da compilare sul registro stampato.')
@@ -587,17 +666,19 @@ elif page=='Sopralluoghi HSE':
     st.subheader('🔍 Sopralluogo operativo')
     st.caption('Seleziona tutte le attività osservate: il questionario si adatta alle lavorazioni. Verificare sempre PSC, POS e procedure applicabili; il questionario è una base da validare.')
     company=company_input(); a,b,c=st.columns(3);area=a.text_input('Area');day=b.date_input('Data sopralluogo');inspector=c.text_input('Verificatore')
-    categories=st.multiselect('1 · Tipologie di attività',list(QUESTIONS),key='hquestion_categories')
+    categories=st.multiselect('1 · Lavorazioni specifiche osservate',list(QUESTIONS),key=site+'::hquestion_categories',help='Seleziona le fasi effettive: armatura, casseratura, getto, AT/MT, BT, ecc. Ogni fase ha un proprio questionario.')
+    activity_description=st.text_area('Descrizione puntuale delle attività osservate',key=site+'::inspection_description')
+    if categories: st.caption('Le categorie generali includono sottosezioni specialistiche; usa N/A motivato per le verifiche non applicabili.')
     custom=st.text_area('Descrizione altre attività / controlli aggiuntivi (una domanda per riga)',key='hquestion_custom') if 'Altro' in categories else ''
     pos=st.text_input('Riferimento POS / procedura')
     if categories:
         st.markdown('### 2 · Lista di riscontro')
         with st.form(site+'::inspection_dynamic'):
             checks=[]
-            groups=[('Verifiche generali',GENERAL)]+[(g,QUESTIONS[g]) for g in categories if g!='Altro']
-            if 'Altro' in categories: groups.append(('Altro',[q.strip() for q in custom.splitlines() if q.strip()]))
+            groups=inspection_groups(categories,custom)
+            st.caption(f'{sum(len(q) for _,q in groups[1:])} controlli specifici + {len(GENERAL)} generali')
             for group,questions in groups:
-                st.markdown('**'+group+'**')
+                st.markdown('**'+group+' · '+str(len(questions))+' verifiche**')
                 for i,q in enumerate(questions):
                     k='hquestion_'+site+'_'+group+'_'+str(i)+'_'+q
                     st.markdown(q)
@@ -606,14 +687,14 @@ elif page=='Sopralluoghi HSE':
             notes=st.text_area('Note generali');owner=st.text_input('Responsabile azioni (se non definito: da assegnare)');due=st.date_input('Scadenza azioni',TODAY+timedelta(days=7))
             if st.form_submit_button('💾 Salva sopralluogo e genera azioni',type='primary'):
                 if not company or not area.strip() or not inspector.strip() or ('Altro' in categories and not custom.strip()) or any(c['Esito']=='Non verificato' for c in checks): st.error('Completare impresa, area, verificatore, eventuali altri controlli e tutti gli esiti.')
-                elif any(c['Esito']=='Non conforme' and not c['Note'].strip() for c in checks): st.error('Descrivere l’evidenza per ogni non conformità.')
+                elif any(c['Esito'] in ('Non conforme','N/A') and not c['Note'].strip() for c in checks): st.error('Descrivere l’evidenza per ogni non conformità e motivare ogni N/A.')
                 else:
                     sid=uuid4().hex[:10]; linked=[]
                     for c in checks:
                         if c['Esito']=='Non conforme':
                             aid=uuid4().hex[:10];c['Azione ID']=aid
                             linked.append({'ID':aid,'Fonte':'Sopralluogo HSE','Sopralluogo ID':sid,'Impresa':company,'Area':area,'Descrizione':area+' · '+c['Sezione']+' · '+c['Controllo']+' · '+c['Note'],'Responsabile':owner.strip() or 'Da assegnare','Scadenza':due,'Stato':'Aperta'})
-                    d['inspections'].append({'ID':sid,'Impresa':company,'Attività':' / '.join(categories),'Area':area,'Data':day,'Verificatore':inspector,'Riferimento POS':pos,'Controlli':checks,'Note':notes});d['actions'].extend(linked)
+                    d['inspections'].append({'ID':sid,'Impresa':company,'Attività':' / '.join(categories),'Descrizione attività':activity_description,'Area':area,'Data':day,'Verificatore':inspector,'Riferimento POS':pos,'Controlli':checks,'Note':notes});d['actions'].extend(linked)
                     persist();st.success(f'Sopralluogo salvato. Azioni generate: {len(linked)}.')
     else: st.info('Seleziona almeno una tipologia di attività per generare le domande.')
     st.markdown('### 3 · Archivio e download')
