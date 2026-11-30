@@ -33,13 +33,33 @@ with st.sidebar:
     st.caption('CONSTRUCTION MANAGEMENT')
     site=st.selectbox('Cantiere',list(st.session_state.sites))
     page=st.radio('Navigazione',PAGES,label_visibility='collapsed',format_func=lambda p: ICONS.get(p,'')+'  '+p)
-    st.caption('v0.2 · Ambiente di prova')
+    st.caption('v0.3 · Corporate workspace')
 d=st.session_state.sites[site]
 st.caption(f'HCM  /  {site}  /  {page}')
 st.title(ICONS.get(page,'')+'  '+page)
-st.caption(f'{site} · {d["technology"]} · Ambiente dimostrativo')
-st.warning('Usare esclusivamente dati fittizi. I dati sono conservati nella sessione, non in un database. Non utilizzare per autorizzazioni operative.')
-
+st.caption(f'{site} · {d["technology"]}')
+st.markdown("""
+<div style='margin:0.35rem 0 1.25rem 0;padding:1.2rem 1.35rem;border-radius:18px;background:linear-gradient(135deg,#0f2740 0%,#133f5c 45%,#1d5d6b 100%);color:#ffffff;box-shadow:0 10px 24px rgba(16,44,67,.12);border:1px solid rgba(255,255,255,.08);'>
+  <div style='display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap;'>
+    <div>
+      <div style='font-size:0.78rem;letter-spacing:.14em;text-transform:uppercase;opacity:.72;font-weight:700;'>Integrated portfolio overview</div>
+      <div style='font-size:1.55rem;font-weight:700;line-height:1.15;margin-top:.25rem;'>Wind · Solar · BESS</div>
+      <div style='font-size:0.98rem;opacity:.88;margin-top:.45rem;max-width:760px;'>Piattaforma unica per la gestione documentale, operativa e HSE dei cantieri, con un'esperienza più chiara, visiva e orientata alle tecnologie di progetto.</div>
+    </div>
+    <div style='display:flex;gap:.65rem;flex-wrap:wrap;align-items:center;'>
+      <div style='background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);padding:.8rem 1rem;border-radius:14px;min-width:116px;text-align:center;'>
+        <div style='font-size:1.6rem;'>🌬️</div><div style='font-weight:700;margin-top:.2rem;'>Wind</div>
+      </div>
+      <div style='background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);padding:.8rem 1rem;border-radius:14px;min-width:116px;text-align:center;'>
+        <div style='font-size:1.6rem;'>☀️</div><div style='font-weight:700;margin-top:.2rem;'>Solar</div>
+      </div>
+      <div style='background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);padding:.8rem 1rem;border-radius:14px;min-width:116px;text-align:center;'>
+        <div style='font-size:1.6rem;'>🔋</div><div style='font-weight:700;margin-top:.2rem;'>BESS</div>
+      </div>
+    </div>
+  </div>
+</div>
+""", unsafe_allow_html=True)
 def format_sheet(ws,headers,widths):
     for i,w in enumerate(widths,1): ws.column_dimensions[get_column_letter(i)].width=w
     for row in ws.iter_rows():
