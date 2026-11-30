@@ -14,6 +14,8 @@ import hmac
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.parse import urlparse
+from urllib.error import HTTPError, URLError
+import re
 
 
 st.set_page_config(page_title='HCM | Construction Management', layout='wide', page_icon='🛡️')
@@ -61,8 +63,8 @@ def secret(k):
     except Exception: return os.environ.get(k,'')
 
 PASSWORD=secret('HCM_PASSWORD')
-URL=secret('HCM_SUPABASE_URL').rstrip('/')
-KEY=secret('HCM_SUPABASE_SERVICE_ROLE_KEY')
+URL=secret('HCM_SUPABASE_URL').strip().rstrip('/')
+KEY=(secret('HCM_SUPABASE_SERVICE_ROLE_KEY') or secret('HCM_SUPABASE_SECRET_KEY')).strip()
 if bool(URL)!=bool(KEY) or (URL and not PASSWORD):
     st.error('Configurazione archivio incompleta: impostare URL, chiave e password nei Secrets.'); st.stop()
 if PASSWORD and len(PASSWORD)<12:
@@ -79,12 +81,43 @@ if PASSWORD and not st.session_state.get('hcm_authenticated'):
 MODE='cloud' if URL else ('local' if PASSWORD else 'session')
 DB=Path(os.environ.get('HCM_SQLITE_PATH',str(Path.home()/'.hcm'/'archive.sqlite3')))
 
+class ArchiveError(RuntimeError):
+    pass
+
 def remote(method,query='',body=None):
     parsed=urlparse(URL)
-    if parsed.scheme!='https' or not parsed.hostname or not parsed.hostname.endswith('.supabase.co') or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password: raise ValueError('URL Supabase non valido')
-    headers={'apikey':KEY,'Authorization':'Bearer '+KEY,'Content-Type':'application/json','Prefer':'return=representation'}
+    if parsed.scheme!='https' or not parsed.hostname or not parsed.hostname.endswith('.supabase.co') or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
+        raise ArchiveError('URL non valido: utilizzare https://ID-PROGETTO.supabase.co nei Secrets.')
+    if KEY.startswith('sb_publishable_'):
+        raise ArchiveError('Chiave pubblicabile non valida per questo archivio. Usare la chiave segreta sb_secret_ o service_role legacy.')
+    headers={'apikey':KEY,'Content-Type':'application/json','Accept':'application/json','Prefer':'return=representation','User-Agent':'HCM-Server/0.5'}
+    if not KEY.startswith('sb_secret_'):
+        headers['Authorization']='Bearer '+KEY
     req=Request(URL+'/rest/v1/hcm_archive'+query,data=None if body is None else encode(body).encode(),headers=headers,method=method)
-    with urlopen(req,timeout=15) as response: return json.loads(response.read())
+    try:
+        with urlopen(req,timeout=20) as response:
+            return json.loads(response.read())
+    except HTTPError as exc:
+        code=''
+        try:
+            raw=json.loads(exc.read(8192)); candidate=str(raw.get('code',''))
+            if re.fullmatch(r'[A-Z0-9_]{1,40}',candidate): code=candidate
+        except Exception: pass
+        if exc.code==401: hint='Verificare la chiave segreta nei Secrets e che appartenga allo stesso progetto dell’URL.'
+        elif exc.code==403: hint='Verificare i permessi di service_role sulla tabella e che la Data API sia abilitata.'
+        elif exc.code==404: hint='Verificare URL del progetto, tabella public.hcm_archive e Data API.'
+        elif exc.code>=500: hint='Verificare che il progetto Supabase sia attivo e riprovare.'
+        else: hint='Verificare configurazione Data API e struttura della tabella.'
+        raise ArchiveError(f'HTTP {exc.code} {code}: {hint}') from None
+    except (URLError,TimeoutError,OSError):
+        raise ArchiveError('Connessione non riuscita: verificare URL, disponibilità del progetto Supabase e rete.') from None
+    except (ValueError,TypeError):
+        raise ArchiveError('Risposta API non valida: verificare URL e Data API.') from None
+
+def archive_diagnostic(exc):
+    if isinstance(exc,ArchiveError): st.caption(str(exc))
+    else: st.caption('Archivio o struttura dati non compatibile ('+type(exc).__name__+'). Verificare tabella e payload senza cancellare dati.')
+
 
 def db_connect():
     DB.parent.mkdir(parents=True,exist_ok=True)
@@ -95,7 +128,7 @@ def db_connect():
 def load_archive():
     if MODE=='cloud':
         rows=remote('GET','?id=eq.1&select=revision,payload')
-        if not rows: raise ValueError('Riga archivio non inizializzata')
+        if not rows: raise ArchiveError('Riga id=1 non trovata in hcm_archive. Verificare che sia presente e che la chiave sia privilegiata.')
         return rows[0]['revision'],rows[0]['payload']
     if MODE=='local':
         from contextlib import closing
@@ -121,8 +154,9 @@ def persist():
         st.session_state.hcm_revision=save_archive(st.session_state.sites,st.session_state.hcm_revision)
         st.session_state.hcm_saved=encode(st.session_state.sites)
         st.session_state.hcm_flash='Modifiche salvate' if MODE!='session' else 'Modifiche registrate nella sessione'
-    except Exception:
+    except Exception as exc:
         st.error('Salvataggio non riuscito (connessione o modifica concorrente). Scaricare il backup prima di ricaricare l’archivio.')
+        archive_diagnostic(exc)
         st.download_button('Scarica modifiche non salvate',encode(st.session_state.sites),'hcm_recupero.json',mime='application/json',key='emergency_backup')
         st.stop()
 
@@ -134,15 +168,21 @@ def init():
             st.session_state.hcm_revision=rev
             st.session_state.schema_version=3
             st.session_state.hcm_saved=encode(st.session_state.sites)
-        except Exception:
-            st.error('Impossibile aprire l’archivio. Verificare connessione e configurazione. Nessun dato è stato sovrascritto.');st.stop()
+        except Exception as exc:
+            st.error('Impossibile aprire l’archivio. Nessun dato è stato sovrascritto.')
+            archive_diagnostic(exc)
+            if st.button('Riprova connessione',key='retry_archive'): st.rerun()
+            st.stop()
     elif MODE!='session' and encode(st.session_state.sites)==st.session_state.hcm_saved:
         try:
             rev,data=load_archive()
             if rev!=st.session_state.hcm_revision:
                 st.session_state.sites=normalize(data);st.session_state.hcm_revision=rev;st.session_state.hcm_saved=encode(st.session_state.sites)
-        except Exception:
-            st.error('Archivio non raggiungibile. Riprova prima di modificare i dati.');st.stop()
+        except Exception as exc:
+            st.error('Archivio non raggiungibile. Riprova prima di modificare i dati.')
+            archive_diagnostic(exc)
+            if st.button('Riprova connessione',key='retry_archive'): st.rerun()
+            st.stop()
     elif MODE!='session':
         # A failed save must not be silently overwritten by a later edit.
         st.error('Sono presenti modifiche non salvate. Scaricare il backup e ricaricare l’archivio.')
@@ -175,7 +215,7 @@ with st.sidebar:
                 else:
                     st.session_state.sites[name]=new_site(tech);persist();switch_site();st.session_state.hcm_pending_site=name;st.rerun()
     page=st.radio('Navigazione',PAGES,label_visibility='collapsed',format_func=lambda p: ICONS.get(p,'')+'  '+p)
-    st.caption('v0.4 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
+    st.caption('v0.5 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
     if PASSWORD and st.button('Esci'):
         st.session_state.clear();st.rerun()
 d=st.session_state.sites[site]
