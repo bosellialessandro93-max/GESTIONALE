@@ -1,0 +1,3 @@
+# HCM v0.1 — demo
+Copia app.py, requirements.txt e .streamlit/config.toml nella radice di un nuovo repository privato. Avvio locale: `pip install -r requirements.txt` e `streamlit run app.py`.
+Solo dati fittizi: nessuna autenticazione, persistenza, autorizzazione operativa o sincronizzazione SharePoint. I dati si perdono quando termina la sessione. In Configurazione inserire il collegamento SharePoint solo in un ambiente aziendale autorizzato. Le checklist sono esempi da sostituire con i modelli approvati. Il sinottico importa il modello Excel della demo, non ancora quello precedente. Nessun indice di rischio.
