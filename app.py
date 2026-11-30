@@ -23,7 +23,7 @@ st.markdown('''<style>
 .stApp {background:#f2f6fa;color:#142d46} [data-testid="stSidebar"] {background:#102c43} [data-testid="stSidebar"] label,[data-testid="stSidebar"] p,[data-testid="stSidebar"] h2 {color:white!important} [data-testid="stMetric"] {background:white;border:1px solid #dce5ee;border-radius:12px;padding:18px} h1,h2,h3 {letter-spacing:-.025em} [data-testid="stSidebar"] [role="radiogroup"] {gap:7px} [data-testid="stSidebar"] [role="radiogroup"] label {padding:5px 7px;border-radius:8px} [data-testid="stSidebar"] [role="radiogroup"] label:hover {background:#254b66} .stDownloadButton button {border-radius:8px;border-color:#8aa8b7}  .block-container {max-width:1450px;padding-top:2rem} div[data-testid="stVerticalBlockBorderWrapper"] {background:white;border-radius:12px} </style>''',unsafe_allow_html=True)
 
 SITES={'Serracapriola Wind':'Wind'}
-PAGES=['Home','Archivio documentale','Sinottici','Checklist mezzi','Sopralluoghi HSE','Gestionale CSE','Induction','Pre-Job Check','Action Tracker','Eventi HSE','Toolbox Talk','Dashboard','Configurazione']
+PAGES=['Home','Archivio documentale','Sinottici','Checklist mezzi','Sopralluoghi HSE','Gestionale CSE','Induction','Pre-Job Check','Action Tracker','Eventi HSE','Toolbox Talk','Dashboard','Amministrazione cantiere','Configurazione']
 COLS=['Impresa','Attività','Area','Inizio','Fine','Lavoratori','Mezzi','POS']
 TODAY=date.today(); MON=TODAY-timedelta(days=TODAY.weekday())
 QUESTIONS={'Scavi':['Protezione contro franamenti verificata?','Accessi allo scavo adeguati?','Sottoservizi identificati?'],'Sollevamenti':['Piano di sollevamento disponibile?','Area di manovra segregata?','Accessori di sollevamento verificati?'],'Elettrico':['Misure contro il rischio elettrico verificate?','Procedure applicabili disponibili?']}
@@ -33,6 +33,24 @@ def new_site(technology):
     return {'technology':technology,'companies':[], 'contacts':{k:'' for k in ['HSE Manager','CSE','PM','Site Manager','Responsabile dei lavori','Assistente CSE','Coordinatore ambientale']},'contract':'','links':{},'planning':[], 'induction':[], 'vehicles':[], 'inspections':[], 'cse':[], 'actions':[], 'events':[], 'toolbox':[], 'prejob':[]}
 
 REGISTERS=['planning','induction','vehicles','inspections','cse','actions','events','toolbox','prejob']
+def company_key(value):
+    return ' '.join(str(value).split()).casefold()
+
+def merge_companies(existing, proposed):
+    seen={company_key(c) for c in existing}
+    result=[]
+    for value in proposed:
+        value=str(value).strip()
+        key=company_key(value)
+        if key and key not in seen:
+            seen.add(key);result.append(value)
+    return result
+
+def company_in_use(item, name):
+    key=company_key(name)
+    if item['links'].get('POS · '+name): return True
+    return any(company_key(r.get(field,''))==key for register in REGISTERS for r in item[register] for field in ('Impresa','Appaltatore'))
+
 def encode(data):
     return json.dumps(data,ensure_ascii=False,sort_keys=True,default=str,allow_nan=False)
 
@@ -90,7 +108,7 @@ def remote(method,query='',body=None):
         raise ArchiveError('URL non valido: utilizzare https://ID-PROGETTO.supabase.co nei Secrets.')
     if KEY.startswith('sb_publishable_'):
         raise ArchiveError('Chiave pubblicabile non valida per questo archivio. Usare la chiave segreta sb_secret_ o service_role legacy.')
-    headers={'apikey':KEY,'Content-Type':'application/json','Accept':'application/json','Prefer':'return=representation','User-Agent':'HCM-Server/0.5'}
+    headers={'apikey':KEY,'Content-Type':'application/json','Accept':'application/json','Prefer':'return=representation','User-Agent':'HCM-Server/0.6'}
     if not KEY.startswith('sb_secret_'):
         headers['Authorization']='Bearer '+KEY
     req=Request(URL+'/rest/v1/hcm_archive'+query,data=None if body is None else encode(body).encode(),headers=headers,method=method)
@@ -191,7 +209,7 @@ def init():
             st.session_state.pop('sites',None);st.session_state.schema_version=0;st.rerun()
         st.stop()
 
-ICONS=dict(zip(PAGES,['🏠','📁','📅','🚜','🔍','📋','👥','☑️','🎯','⚠️','💬','📊','⚙️']))
+ICONS=dict(zip(PAGES,['🏠','📁','📅','🚜','🔍','📋','👥','☑️','🎯','⚠️','💬','📊','🏗️','⚙️']))
 init()
 def switch_site():
     # Reset explicit form widgets to avoid carrying input across sites.
@@ -215,7 +233,7 @@ with st.sidebar:
                 else:
                     st.session_state.sites[name]=new_site(tech);persist();switch_site();st.session_state.hcm_pending_site=name;st.rerun()
     page=st.radio('Navigazione',PAGES,label_visibility='collapsed',format_func=lambda p: ICONS.get(p,'')+'  '+p)
-    st.caption('v0.5 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
+    st.caption('v0.6 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
     if PASSWORD and st.button('Esci'):
         st.session_state.clear();st.rerun()
 d=st.session_state.sites[site]
@@ -273,7 +291,7 @@ def download_check(title,record,checks,options,key):
     format_sheet(ws,headers,[65,18,18,18,45]); out=BytesIO(); wb.save(out); st.download_button('⬇ Scarica scheda compilata',out.getvalue(),key+'.xlsx',key=key)
 
 def company_input():
-    return st.selectbox('Impresa',d['companies'],index=None,placeholder='Seleziona impresa') if d['companies'] else st.text_input('Impresa (da censire in Configurazione)')
+    return st.selectbox('Impresa',d['companies'],index=None,placeholder='Seleziona impresa') if d['companies'] else st.text_input('Impresa (da censire in Amministrazione cantiere)')
 
 def workbook(title, rows, columns=None):
     wb=Workbook(); ws=wb.active; ws.title='Registro'
@@ -340,6 +358,7 @@ elif page=='Archivio documentale':
     download('Archivio documentale',[{'Documento':k,'URL':v} for k,v in d['links'].items()],'archive',['Documento','URL'])
 elif page=='Sinottici':
     st.subheader('Pianificazione interattiva')
+    st.caption('Impresa mancante? Aggiungila in Amministrazione cantiere, poi torna al sinottico.')
     c1,c2,c3=st.columns(3); ref=c1.date_input('Data di riferimento',TODAY); view=c2.selectbox('Vista',['Settimana','Giorno','Mese']); companies=c3.multiselect('Imprese',d['companies'],default=d['companies'])
     if view=='Settimana': start=ref-timedelta(days=ref.weekday()); end=start+timedelta(days=7)
     elif view=='Giorno': start=ref; end=ref+timedelta(days=1)
@@ -373,10 +392,11 @@ elif page=='Sinottici':
                 batch=[]
                 for _,r in frame.iterrows():
                     if any(pd.isna(r[k]) for k in ['Impresa','Attività','Area','Inizio','Fine','Lavoratori']):raise ValueError('Campi obbligatori mancanti')
-                    if r.Impresa not in d['companies']:raise ValueError('Impresa non censita: '+str(r.Impresa))
+                    matches=[c for c in d['companies'] if company_key(c)==company_key(r.Impresa)]
+                    if len(matches)!=1:raise ValueError('Impresa non censita o ambigua: '+str(r.Impresa)+'. Verificare Amministrazione cantiere.')
                     a=pd.to_datetime(r.Inizio,errors='raise').date();b=pd.to_datetime(r.Fine,errors='raise').date();n=float(r.Lavoratori)
                     if b<a or n<0 or not n.is_integer():raise ValueError('Date o numero lavoratori non validi')
-                    batch.append(dict(zip(COLS,[r.Impresa,str(r.Attività).strip(),str(r.Area).strip(),a,b,int(n),'' if pd.isna(r.Mezzi) else str(r.Mezzi),'' if pd.isna(r.POS) else str(r.POS)])))
+                    batch.append(dict(zip(COLS,[matches[0],str(r.Attività).strip(),str(r.Area).strip(),a,b,int(n),'' if pd.isna(r.Mezzi) else str(r.Mezzi),'' if pd.isna(r.POS) else str(r.POS)])))
                 d['planning'].extend([r for r in batch if r not in d['planning']]);st.success('Importazione completata.');persist();st.rerun()
             except Exception as e:st.error(f'Importazione annullata: {e}')
 elif page=='Induction':
@@ -385,7 +405,7 @@ elif page=='Induction':
     with st.form(site+'::induction'):
         a,b,c=st.columns(3); day=a.date_input('Data'); hour=b.time_input('Ora'); location=c.text_input('Sito / area')
         trainer=st.text_input('Animator / formatore'); doc=st.text_input('Codice documento'); topics=st.text_area('Argomenti trattati')
-        participants=st.data_editor(pd.DataFrame([{'Nome':'','Appaltatore':'','ID lavoratore':'','Firma':''}]),num_rows='dynamic',hide_index=True,column_config={'Firma':st.column_config.TextColumn('Firma (su carta)',disabled=True)},key='ind_rows')
+        participants=st.data_editor(pd.DataFrame([{'Nome':'','Appaltatore':'','ID lavoratore':'','Firma':''}]),num_rows='dynamic',hide_index=True,column_config={'Firma':st.column_config.TextColumn('Firma (su carta)',disabled=True),**({'Appaltatore':st.column_config.SelectboxColumn('Appaltatore',options=d['companies'])} if d['companies'] else {})},key='ind_rows')
         if st.form_submit_button('Registra sessione'):
             rows=[r for r in participants.fillna('').to_dict('records') if str(r['Nome']).strip()]
             if not trainer.strip() or not rows or any(not str(r['Appaltatore']).strip() or not str(r['ID lavoratore']).strip() for r in rows): st.error('Compilare formatore, nome, appaltatore e ID per ogni partecipante.')
@@ -485,16 +505,71 @@ elif page=='Dashboard':
     metrics();st.subheader('Azioni per stato')
     if d['actions']:st.bar_chart(pd.Series([a['Stato'] for a in d['actions']]).value_counts())
     st.subheader('Riepilogo registri');summary=[{'Registro':k,'Registrazioni':len(d[k])} for k in ['planning','induction','vehicles','inspections','cse','actions','events','toolbox','prejob']]; st.dataframe(pd.DataFrame(summary),hide_index=True); download('Dashboard',summary,'dashboard')
-elif page=='Configurazione':
-    with st.form(site+'::config'):
-        contract=st.text_input('Contratto',d['contract']);contacts={k:st.text_input(k,v) for k,v in d['contacts'].items()};newcompany=st.text_input('Aggiungi impresa');labels=['SharePoint','PSC','PEE','Sinottici','Verbali CSE','Checklist','Induction','Eventi HSE']+['POS · '+c for c in d['companies']];links={k:st.text_input(k,d['links'].get(k,'')) for k in labels}
-        if st.form_submit_button('Salva configurazione'):
-            if any(v and not v.startswith('https://') for v in links.values()):st.error('Utilizzare collegamenti HTTPS.')
+elif page=='Amministrazione cantiere':
+    st.subheader('🏗️ Modifica cantiere')
+    st.caption('Aggiorna l’anagrafica del cantiere selezionato in qualsiasi momento. I registri esistenti vengono conservati.')
+    with st.form(site+'::admin_anagrafica'):
+        name=st.text_input('Nome cantiere',site)
+        technologies=list(dict.fromkeys(['Wind','Solar','BESS','Altro',d['technology']]))
+        tech=st.selectbox('Tecnologia',technologies,index=technologies.index(d['technology']))
+        contract=st.text_input('Contratto',d['contract'])
+        st.markdown('**Referenti di cantiere**')
+        contacts={k:st.text_input(k,v) for k,v in d['contacts'].items()}
+        if st.form_submit_button('Salva anagrafica',type='primary'):
+            name=name.strip()
+            if not name or any(n!=site and n.casefold()==name.casefold() for n in st.session_state.sites):
+                st.error('Nome mancante o già utilizzato da un altro cantiere.')
             else:
-                d.update(contract=contract,contacts=contacts,links=links)
-                if newcompany.strip() and newcompany.strip() not in d['companies']:d['companies'].append(newcompany.strip())
-                st.success('Configurazione aggiornata.')
-
+                d.update(technology=tech,contract=contract,contacts=contacts)
+                if name!=site:
+                    st.session_state.sites={name if k==site else k:v for k,v in st.session_state.sites.items()}
+                persist()
+                if name!=site:
+                    switch_site();st.session_state.hcm_pending_site=name
+                st.rerun()
+    st.divider()
+    st.subheader('🏢 Imprese del cantiere')
+    st.caption('Aggiungi una o più imprese: saranno disponibili immediatamente nelle sezioni operative.')
+    if d['companies']:
+        st.dataframe(pd.DataFrame({'Impresa':d['companies']}),hide_index=True,use_container_width=True)
+    else:
+        st.info('Nessuna impresa censita.')
+    with st.form(site+'::admin_companies',clear_on_submit=True):
+        raw=st.text_area('Nuove imprese (una per riga)',placeholder='Ragione sociale')
+        if st.form_submit_button('Aggiungi imprese',type='primary'):
+            additions=merge_companies(d['companies'],raw.splitlines())
+            if not additions: st.warning('Nessuna nuova impresa da aggiungere.')
+            else:
+                d['companies'].extend(additions);persist();st.rerun()
+    if d['companies']:
+        with st.expander('Correggi o rimuovi un’impresa non utilizzata'):
+            selected=st.selectbox('Impresa da modificare',d['companies'],key=site+'::admin_selected_company')
+            used=company_in_use(d,selected)
+            if used:
+                st.info('Impresa collegata a registrazioni o POS: mantenuta per preservare lo storico. Puoi aggiungere altre imprese senza limitazioni.')
+            else:
+                with st.form(site+'::admin_edit_company'):
+                    replacement=st.text_input('Nuova denominazione',selected)
+                    remove=st.checkbox('Rimuovi questa impresa dall’elenco')
+                    if st.form_submit_button('Conferma modifica'):
+                        replacement=replacement.strip()
+                        if remove or (replacement and not any(c!=selected and company_key(c)==company_key(replacement) for c in d['companies'])):
+                            d['companies']=[replacement if c==selected else c for c in d['companies'] if not (remove and c==selected)]
+                            d['links'].pop('POS · '+selected,None)
+                            persist();st.rerun()
+                        else: st.error('Nome mancante o duplicato.')
+    st.divider()
+    st.subheader('📁 Documenti e collegamenti')
+    with st.form(site+'::admin_links'):
+        labels=list(dict.fromkeys(['SharePoint','PSC','PEE','Sinottici','Verbali CSE','Checklist','Induction','Eventi HSE']+['POS · '+c for c in d['companies']]+list(d['links'])))
+        links={k:st.text_input(k,d['links'].get(k,'')) for k in labels}
+        if st.form_submit_button('Salva collegamenti',type='primary'):
+            if any(v.strip() and not v.strip().startswith('https://') for v in links.values()): st.error('Utilizzare collegamenti HTTPS.')
+            else:
+                d['links'].update({k:v.strip() for k,v in links.items()});persist();st.rerun()
+    download('Amministrazione cantiere',[{'Campo':k,'Valore':v} for k,v in {'Cantiere':site,'Tecnologia':d['technology'],'Contratto':d['contract'],'Imprese':', '.join(d['companies']),**d['contacts'],**d['links']}.items()],'admin')
+elif page=='Configurazione':
+    st.info('Per modificare anagrafica, imprese, referenti e collegamenti, apri Amministrazione cantiere nel menu laterale.')
     download('Configurazione',[{'Campo':k,'Valore':v} for k,v in {'Contratto':d['contract'],**d['contacts'],**d['links']}.items()],'config')
 
     st.divider(); st.subheader('💾 Archivio e backup')
