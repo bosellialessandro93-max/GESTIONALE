@@ -4,36 +4,89 @@ import plotly.express as px
 from datetime import date, timedelta
 from uuid import uuid4
 from io import BytesIO
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.utils import get_column_letter
+import json
 
 st.set_page_config(page_title='HCM | Construction Management', layout='wide', page_icon='🛡️')
 st.markdown('''<style>
-.stApp {background:#f4f7fb;color:#142d46} [data-testid="stSidebar"] {background:#102d49} [data-testid="stSidebar"] label,[data-testid="stSidebar"] p,[data-testid="stSidebar"] h2 {color:white!important} [data-testid="stMetric"] {background:white;border:1px solid #dce5ee;border-radius:12px;padding:18px} h1,h2,h3 {letter-spacing:-.025em} .block-container {max-width:1450px;padding-top:2rem} div[data-testid="stVerticalBlockBorderWrapper"] {background:white;border-radius:12px} </style>''',unsafe_allow_html=True)
+.stApp {background:#f2f6fa;color:#142d46} [data-testid="stSidebar"] {background:#102c43} [data-testid="stSidebar"] label,[data-testid="stSidebar"] p,[data-testid="stSidebar"] h2 {color:white!important} [data-testid="stMetric"] {background:white;border:1px solid #dce5ee;border-radius:12px;padding:18px} h1,h2,h3 {letter-spacing:-.025em} [data-testid="stSidebar"] [role="radiogroup"] {gap:7px} [data-testid="stSidebar"] [role="radiogroup"] label {padding:5px 7px;border-radius:8px} [data-testid="stSidebar"] [role="radiogroup"] label:hover {background:#254b66} .stDownloadButton button {border-radius:8px;border-color:#8aa8b7}  .block-container {max-width:1450px;padding-top:2rem} div[data-testid="stVerticalBlockBorderWrapper"] {background:white;border-radius:12px} </style>''',unsafe_allow_html=True)
 
-SITES={'Serracapriola Wind':'Wind','Progetto Solar demo':'Solar','Progetto BESS demo':'BESS'}
-PAGES=['Home','Archivio documentale','Sinottici','Checklist mezzi','Sopralluoghi HSE','Gestionale CSE','Induction','Action Tracker','Eventi HSE','Toolbox Talk','Dashboard','Configurazione']
+SITES={'Serracapriola Wind':'Wind'}
+PAGES=['Home','Archivio documentale','Sinottici','Checklist mezzi','Sopralluoghi HSE','Gestionale CSE','Induction','Pre-Job Check','Action Tracker','Eventi HSE','Toolbox Talk','Dashboard','Configurazione']
 COLS=['Impresa','Attività','Area','Inizio','Fine','Lavoratori','Mezzi','POS']
 TODAY=date.today(); MON=TODAY-timedelta(days=TODAY.weekday())
 QUESTIONS={'Scavi':['Protezione contro franamenti verificata?','Accessi allo scavo adeguati?','Sottoservizi identificati?'],'Sollevamenti':['Piano di sollevamento disponibile?','Area di manovra segregata?','Accessori di sollevamento verificati?'],'Elettrico':['Misure contro il rischio elettrico verificate?','Procedure applicabili disponibili?']}
 GENERAL=['Pre-job effettuato?','Area delimitata e segnalata?','DPI appropriati utilizzati?','Attività coerente con POS?']
 
 def init():
-    if 'sites' not in st.session_state:
+    if st.session_state.get('schema_version') != 2:
+        st.session_state.schema_version=2
         st.session_state.sites={}
         for s,t in SITES.items():
-            st.session_state.sites[s]={'technology':t,'companies':['Impresa A','Impresa B'],'contacts':{'HSE Manager':'Da configurare','CSE':'Da configurare','PM':'Da configurare','Site Manager':'Da configurare'},'contract':'Da configurare','links':{},'planning':[], 'induction':[], 'vehicles':[], 'inspections':[], 'cse':[], 'actions':[], 'events':[], 'toolbox':[]}
-        st.session_state.sites['Serracapriola Wind']['planning']=[dict(zip(COLS,['Impresa A','Scavi','WTG01',MON,MON+timedelta(days=2),5,'Escavatore','Demo POS § 4'])),dict(zip(COLS,['Impresa B','Sollevamenti','WTG04',MON+timedelta(days=1),MON+timedelta(days=4),6,'Autogrù','Demo POS § 7']))]
+            st.session_state.sites[s]={'technology':t,'companies':[],'contacts':{'HSE Manager':'','CSE':'','PM':'','Site Manager':''},'contract':'','links':{},'planning':[], 'induction':[], 'vehicles':[], 'inspections':[], 'cse':[], 'actions':[], 'events':[], 'toolbox':[], 'prejob':[]}
+ICONS=dict(zip(PAGES,['⌂','▤','▦','⚙','✓','▣','♙','☑','↗','⚠','◉','▥','⚙']))
 init()
 with st.sidebar:
     st.title('HCM')
     st.caption('CONSTRUCTION MANAGEMENT')
     site=st.selectbox('Cantiere',list(st.session_state.sites))
-    page=st.radio('Navigazione',PAGES,label_visibility='collapsed')
-    st.caption('v0.1 · Ambiente dimostrativo')
+    page=st.radio('Navigazione',PAGES,label_visibility='collapsed',format_func=lambda p: ICONS.get(p,'')+'  '+p)
+    st.caption('v0.2 · Ambiente di prova')
 d=st.session_state.sites[site]
 st.caption(f'HCM  /  {site}  /  {page}')
-st.title(page)
+st.title(ICONS.get(page,'')+'  '+page)
 st.caption(f'{site} · {d["technology"]} · Ambiente dimostrativo')
 st.warning('Usare esclusivamente dati fittizi. I dati sono conservati nella sessione, non in un database. Non utilizzare per autorizzazioni operative.')
+
+def format_sheet(ws,headers,widths):
+    for i,w in enumerate(widths,1): ws.column_dimensions[get_column_letter(i)].width=w
+    for row in ws.iter_rows():
+        for c in row:
+            if c.data_type=='f': c.data_type='s'
+            c.alignment=Alignment(wrap_text=True,vertical='center'); c.border=Border(bottom=Side(style='thin',color='C7D4DC'))
+            if c.row in headers: c.fill=PatternFill('solid',fgColor='C8E2C0'); c.font=Font(bold=True,color='123D58')
+    ws.sheet_properties.pageSetUpPr.fitToPage=True; ws.page_setup.fitToWidth=1; ws.page_setup.fitToHeight=0
+
+def download_check(title,record,checks,options,key):
+    wb=Workbook(); ws=wb.active; ws.title='Scheda'; ws.append([title,site]); headers=[1]
+    for k,v in record.items():
+        if k!='Controlli': ws.append([k,str(v)])
+    ws.append(['LISTA DI RISCONTRO']); headers.append(ws.max_row); last=None
+    for r in checks:
+        if last!=r['Sezione']:
+            ws.append([r['Sezione'],*options,'Note']); headers.append(ws.max_row); last=r['Sezione']
+        ws.append([r['Controllo'],*['X' if r['Esito']==o else '' for o in options],r['Note']])
+    ws.append(['Firma responsabile','']); ws.append(['Firma HSE / preposto',''])
+    if key=='prejob_sheet':
+        for worker in str(record.get('Lavoratori','')).splitlines(): ws.append([worker,'Firma:'])
+    format_sheet(ws,headers,[65,18,18,18,45]); out=BytesIO(); wb.save(out); st.download_button('⬇ Scarica scheda compilata',out.getvalue(),key+'.xlsx',key=key)
+
+def company_input():
+    return st.selectbox('Impresa',d['companies'],index=None,placeholder='Seleziona impresa') if d['companies'] else st.text_input('Impresa (da censire in Configurazione)')
+
+def workbook(title, rows, columns=None):
+    wb=Workbook(); ws=wb.active; ws.title='Registro'
+    cols=columns or list(dict.fromkeys(k for r in rows for k in r)) or ['ID','Data','Descrizione']
+    ws.append([title]); ws.merge_cells(start_row=1,start_column=1,end_row=1,end_column=len(cols))
+    ws.append(['Cantiere: '+site]); ws.merge_cells(start_row=2,start_column=1,end_row=2,end_column=len(cols))
+    ws.append(cols)
+    for r in rows:
+        ws.append([str(r.get(c,'')) if isinstance(r.get(c), (list,dict)) else r.get(c,'') for c in cols])
+    for row in ws.iter_rows():
+        for cell in row:
+            if cell.data_type=='f': cell.data_type='s'
+            cell.alignment=Alignment(vertical='center',wrap_text=True)
+            if cell.row in (1,3):
+                cell.fill=PatternFill('solid',fgColor='123D58' if cell.row==1 else 'D7E9DF'); cell.font=Font(bold=True,color='FFFFFF' if cell.row==1 else '123D58')
+    for i,c in enumerate(cols,1): ws.column_dimensions[get_column_letter(i)].width=min(48,max(16,len(c)+4))
+    ws.freeze_panes='A4'; ws.auto_filter.ref=f'A3:{get_column_letter(len(cols))}{max(3,ws.max_row)}'
+    ws.sheet_properties.pageSetUpPr.fitToPage=True; ws.page_setup.orientation='landscape'; ws.page_setup.fitToWidth=1; ws.page_setup.fitToHeight=0
+    out=BytesIO(); wb.save(out); return out.getvalue()
+
+def download(title, rows, key, columns=None):
+    st.download_button('⬇  Scarica Excel · '+title,workbook(title,rows,columns),key+'.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='xlsx_'+key)
 
 def records(key):
     rows=d[key]
@@ -42,8 +95,10 @@ def records(key):
         st.dataframe(df,hide_index=True,use_container_width=True)
         st.download_button('Esporta CSV',df.to_csv(index=False).encode('utf-8-sig'),f'{key}.csv',key='dl_'+key)
     else: st.info('Nessuna registrazione presente.')
+    download(page,rows,key)
 
 def add(key,values):
+    if 'Impresa' in values and not values['Impresa']: st.error('Indicare impresa.'); return
     d[key].append({'ID':uuid4().hex[:10],**values}); st.success('Registrazione aggiunta alla sessione.')
 
 def action(source,company,description):
@@ -70,8 +125,10 @@ if page=='Home':
             st.subheader('Referenti'); st.table(pd.DataFrame(d['contacts'].items(),columns=['Ruolo','Referente']))
     st.subheader('Imprese e POS')
     for company in d['companies']: link('POS · '+company)
+    download('Anagrafica',[{'Campo':k,'Valore':v} for k,v in {'Cantiere':site,'Tecnologia':d['technology'],'Contratto':d['contract'],**d['contacts'],'Imprese':', '.join(d['companies'])}.items()],'home')
 elif page=='Archivio documentale':
     for label in ['SharePoint','PSC','PEE','Sinottici','Verbali CSE','Checklist','Induction','Eventi HSE']+['POS · '+c for c in d['companies']]: link(label)
+    download('Archivio documentale',[{'Documento':k,'URL':v} for k,v in d['links'].items()],'archive',['Documento','URL'])
 elif page=='Sinottici':
     st.subheader('Pianificazione interattiva')
     c1,c2,c3=st.columns(3); ref=c1.date_input('Data di riferimento',TODAY); view=c2.selectbox('Vista',['Settimana','Giorno','Mese']); companies=c3.multiselect('Imprese',d['companies'],default=d['companies'])
@@ -79,7 +136,7 @@ elif page=='Sinottici':
     elif view=='Giorno': start=ref; end=ref+timedelta(days=1)
     else: start=ref.replace(day=1); end=(start.replace(day=28)+timedelta(days=4)).replace(day=1)
     if d['planning']:
-        df=pd.DataFrame(d['planning']); df['Inizio']=pd.to_datetime(df['Inizio']); df['Fine']=pd.to_datetime(df['Fine']); df=df[(df.Impresa.isin(companies))&(df.Inizio<pd.Timestamp(end))&(df.Fine>=pd.Timestamp(start))].copy()
+        df=pd.DataFrame(d['planning']); df['Inizio']=pd.to_datetime(df['Inizio']); df['Fine']=pd.to_datetime(df['Fine']); df=df[(df.Impresa.isin(companies or list(df.Impresa.unique())))&(df.Inizio<pd.Timestamp(end))&(df.Fine>=pd.Timestamp(start))].copy()
         if not df.empty:
             df['Fine grafico']=df.Fine+pd.Timedelta(days=1); df['Riga']=df.Area+' · '+df.Attività
             fig=px.timeline(df,x_start='Inizio',x_end='Fine grafico',y='Riga',color='Impresa',custom_data=['Attività','Area','Impresa','Lavoratori','Mezzi','POS','Inizio','Fine'],color_discrete_sequence=['#1666ad','#008c83','#8a6bc0','#d79a29'])
@@ -90,11 +147,12 @@ elif page=='Sinottici':
                     if a['Area']==b['Area'] and a['Impresa']!=b['Impresa'] and max(a['Inizio'],b['Inizio'])<=min(a['Fine'],b['Fine']): st.warning(f"Potenziale sovrapposizione: {a['Area']} · {a['Impresa']} / {b['Impresa']}")
             st.dataframe(df[COLS],hide_index=True,use_container_width=True)
         else: st.info('Nessuna attività nel periodo selezionato.')
+    download('Sinottico',d['planning'],'planning',COLS)
     with st.expander('Aggiungi attività'):
         with st.form('planning'):
-            company=st.selectbox('Impresa',d['companies']); activity=st.text_input('Attività'); area=st.text_input('Area'); begin=st.date_input('Inizio',ref); finish=st.date_input('Fine',ref); workers=st.number_input('Numero lavoratori',min_value=0,step=1); machines=st.text_input('Mezzi'); pos=st.text_input('Riferimento POS')
+            company=company_input(); activity=st.text_input('Attività'); area=st.text_input('Area'); begin=st.date_input('Inizio',ref); finish=st.date_input('Fine',ref); workers=st.number_input('Numero lavoratori',min_value=0,step=1); machines=st.text_input('Mezzi'); pos=st.text_input('Riferimento POS')
             if st.form_submit_button('Salva attività'):
-                if not activity.strip() or not area.strip() or finish<begin: st.error('Compilare attività e area; verificare le date.')
+                if not company or not activity.strip() or not area.strip() or finish<begin: st.error('Compilare attività e area; verificare le date.')
                 else: d['planning'].append(dict(zip(COLS,[company,activity.strip(),area.strip(),begin,finish,workers,machines,pos]))); st.rerun()
     with st.expander('Importa sinottico Excel'):
         buffer=BytesIO();pd.DataFrame(columns=COLS).to_excel(buffer,index=False);st.download_button('Scarica modello Excel',buffer.getvalue(),'modello_sinottico.xlsx')
@@ -113,31 +171,73 @@ elif page=='Sinottici':
                 d['planning'].extend([r for r in batch if r not in d['planning']]);st.success('Importazione completata.');st.rerun()
             except Exception as e:st.error(f'Importazione annullata: {e}')
 elif page=='Induction':
+    st.subheader('Registro induction lavoratori')
+    st.caption('Intestazione sessione, elenco partecipanti e spazio firma da compilare sul registro stampato.')
     with st.form('induction'):
-        company=st.selectbox('Impresa',d['companies']);worker=st.text_input('Nominativo demo');code=st.text_input('ID lavoratore demo');day=st.date_input('Data induction');trainer=st.text_input('Formatore');notes=st.text_area('Note')
-        if st.form_submit_button('Registra induction'):
-            if not worker.strip() or not code.strip() or not trainer.strip():st.error('Compilare nominativo, ID e formatore.')
-            elif day>TODAY:st.error('La data non può essere futura.')
-            else:add('induction',{'Impresa':company,'Lavoratore':worker,'Codice':code,'Data':day,'Formatore':trainer,'Note':notes})
-    records('induction')
-elif page=='Checklist mezzi':
-    with st.form('vehicle'):
-        company=st.selectbox('Impresa',d['companies']); vehicle=st.text_input('Tipo mezzo'); code=st.text_input('Matricola demo'); day=st.date_input('Data controllo'); inspector=st.text_input('Verificatore demo')
-        checks={q:st.radio(q,['Non verificato','Conforme','Non conforme','N/A'],horizontal=True,key='v'+q) for q in ['Documentazione disponibile','Stato generale','Dispositivi di sicurezza','Accessi e gradini','Assenza perdite visibili']};notes=st.text_area('Note / evidenze')
-        if st.form_submit_button('Registra controllo'):
-            if not all(x.strip() for x in [vehicle,code,inspector]) or 'Non verificato' in checks.values():st.error('Completare dati e verifiche.')
+        a,b,c=st.columns(3); day=a.date_input('Data'); hour=b.time_input('Ora'); location=c.text_input('Sito / area')
+        trainer=st.text_input('Animator / formatore'); doc=st.text_input('Codice documento'); topics=st.text_area('Argomenti trattati')
+        participants=st.data_editor(pd.DataFrame([{'Nome':'','Appaltatore':'','ID lavoratore':'','Firma':''}]),num_rows='dynamic',hide_index=True,column_config={'Firma':st.column_config.TextColumn('Firma (su carta)',disabled=True)},key='ind_rows')
+        if st.form_submit_button('Registra sessione'):
+            rows=[r for r in participants.fillna('').to_dict('records') if str(r['Nome']).strip()]
+            if not trainer.strip() or not rows or any(not str(r['Appaltatore']).strip() or not str(r['ID lavoratore']).strip() for r in rows): st.error('Compilare formatore, nome, appaltatore e ID per ogni partecipante.')
             else:
-                add('vehicles',{'Impresa':company,'Mezzo':vehicle,'Matricola':code,'Data':day,'Verificatore':inspector,**checks,'Note':notes})
-                for q,v in checks.items():
-                    if v=='Non conforme':action('Checklist mezzi',company,code+' · '+q)
+                sid=uuid4().hex[:10]
+                for r in rows: d['induction'].append({'Sessione':sid,'Data':day,'Ora':str(hour),'Sito':location,'Animator':trainer,'Codice documento':doc,'Argomenti':topics,**r})
+                st.success('Sessione registrata.')
+    records('induction')
+    if d['induction']:
+        sid=st.selectbox('Sessione da stampare',list(dict.fromkeys(r['Sessione'] for r in d['induction'])))
+        rows=[r for r in d['induction'] if r['Sessione']==sid]; first=rows[0]
+        wb=Workbook(); ws=wb.active; ws.title='Induction'; ws.append(['SICUREZZA','CONSENSO INDUCTION LAVORATORI','Ed. / Rev.','Codice documento']); ws.append(['',site,'',first['Codice documento']]); ws.append(['Data',str(first['Data']),'Ora',first['Ora']]); ws.append(['Sito',first['Sito']]); ws.append(['Argomenti trattati',first['Argomenti']]); ws.append(['NOME','APPALTATORE','ID','FIRMA'])
+        for r in rows: ws.append([r['Nome'],r['Appaltatore'],r['ID lavoratore'],''])
+        for _ in range(max(0,12-len(rows))): ws.append(['','','',''])
+        ws.append(['Animator',first['Animator']]); format_sheet(ws,[1,6],[34,42,22,24]); out=BytesIO(); wb.save(out); st.download_button('⬇ Scarica registro sessione',out.getvalue(),'induction_'+sid+'.xlsx')
+elif page=='Checklist mezzi':
+    groups=['Cabina','Impianto idraulico','Accesso','Segnalazioni e allarmi','Carrozzeria','Trazione']
+    st.caption('Scheda strutturata per sezioni; inserire i controlli approvati. Nessun esito equivale a un’autorizzazione.')
+    with st.form('vehicle'):
+        a,b,c=st.columns(3); company=company_input(); vehicle=a.text_input('Macchina operatrice'); code=b.text_input('Codice macchinario'); day=c.date_input('Data verifica')
+        a,b,c=st.columns(3); maker=a.text_input('Casa costruttrice'); model=b.text_input('Modello'); serial=c.text_input('Numero serie')
+        a,b,c=st.columns(3); owner=a.text_input('Proprietà'); rental=b.selectbox('Nolo',['','Caldo','Freddo','Non applicabile']); role=c.selectbox('Ruolo',['','Appaltatore principale','Subappaltatore','Terzo'])
+        inspector=st.text_input('Responsabile macchina / verificatore'); hse=st.text_input('Responsabile HSE'); sitehse=st.text_input('HSE struttura in sito'); approval=st.text_input('Data approvazione / validità (se applicabile)'); photo=st.text_input('Riferimento foto'); docs=st.text_area('Documentazione e manutenzione')
+        checks=[]
+        for g in groups:
+            st.markdown('**'+g+'**')
+            frame=st.data_editor(pd.DataFrame([{'Controllo':'','Esito':'','Note':''}]),num_rows='dynamic',hide_index=True,key='vehicle_'+g,column_config={'Esito':st.column_config.SelectboxColumn('Esito',options=['OK','NO','NA'])})
+            checks.extend({'Sezione':g,**r} for r in frame.fillna('').to_dict('records') if str(r['Controllo']).strip())
+        notes=st.text_area('Note generali')
+        if st.form_submit_button('Registra controllo'):
+            if not all([company,vehicle.strip(),code.strip(),inspector.strip()]) or not checks or any(r['Esito'] not in ['OK','NO','NA'] for r in checks): st.error('Compilare dati e almeno un controllo con esito.')
+            else:
+                add('vehicles',{'Impresa':company,'Mezzo':vehicle,'Codice':code,'Data':day,'Costruttore':maker,'Modello':model,'Serie':serial,'Proprietà':owner,'Nolo':rental,'Ruolo':role,'Responsabile':inspector,'HSE':hse,'HSE sito':sitehse,'Approvazione / validità':approval,'Foto':photo,'Documentazione':docs,'Controlli':checks,'Note':notes})
+                for r in checks:
+                    if r['Esito']=='NO': action('Checklist mezzi',company,code+' · '+r['Controllo'])
     records('vehicles')
+    if d['vehicles']:
+        r=st.selectbox('Scheda da scaricare',d['vehicles'],format_func=lambda x:x['Codice']+' · '+str(x['Data']))
+        download_check('Guida ispezione veicolo',r,r['Controlli'],['OK','NO','NA'],'vehicle_sheet')
+elif page=='Pre-Job Check':
+    st.caption('Modulo distinto dal sinottico. Compilare con i controlli approvati; le firme restano da acquisire.')
+    with st.form('prejob'):
+        company=company_input(); a,b,c=st.columns(3); day=a.date_input('Data'); hour=b.time_input('Ora'); area=c.text_input('Area impianto'); activity=st.text_area('Descrizione attività'); ptw=st.text_input('Riferimento PTW / POS'); supervisor=st.text_input('Preposto lavori impresa'); workers=st.text_area('Lavoratori (uno per riga)')
+        checks=[]
+        for g in ['Documentazione safety','Organizzazione attività','Ambiente di lavoro, interferenze, ordine e pulizia','Metodologia di lavoro','Verifica DPI/DPC ed attrezzature']:
+            st.markdown('**'+g+'**'); frame=st.data_editor(pd.DataFrame([{'Controllo':'','Esito':'','Note':''}]),num_rows='dynamic',hide_index=True,key='pj_'+g,column_config={'Esito':st.column_config.SelectboxColumn('Esito',options=['SI','NO','NA'])}); checks.extend({'Sezione':g,**r} for r in frame.fillna('').to_dict('records') if str(r['Controllo']).strip())
+        notes=st.text_area('Note'); outcome=st.selectbox('Esito dichiarato',['Non definito','Positivo','Negativo'])
+        if st.form_submit_button('Registra Pre-Job'):
+            if not company or not activity.strip() or not supervisor.strip() or not checks or any(r['Esito'] not in ['SI','NO','NA'] for r in checks): st.error('Completare dati e controlli.')
+            elif outcome=='Positivo' and any(r['Esito']=='NO' for r in checks): st.error('Esito positivo incompatibile con risposte NO.')
+            else: add('prejob',{'Impresa':company,'Data':day,'Ora':str(hour),'Area':area,'Attività':activity,'PTW/POS':ptw,'Preposto':supervisor,'Lavoratori':workers,'Controlli':checks,'Note':notes,'Esito dichiarato':outcome})
+    records('prejob')
+    if d['prejob']:
+        r=st.selectbox('Pre-Job da scaricare',d['prejob'],format_func=lambda x:x['Attività']+' · '+str(x['Data'])); download_check('PRE-JOB CHECK',r,r['Controlli'],['SI','NO','NA'],'prejob_sheet')
 elif page=='Sopralluoghi HSE':
-    company=st.selectbox('Impresa',d['companies']); category=st.selectbox('Lavorazione',list(QUESTIONS)+['Altro']);area=st.text_input('Area');day=st.date_input('Data sopralluogo')
+    company=company_input(); category=st.selectbox('Lavorazione',list(QUESTIONS)+['Altro']);area=st.text_input('Area');day=st.date_input('Data sopralluogo')
     st.caption('Checklist dimostrativa, non sostitutiva delle verifiche previste.')
     with st.form('inspection'):
         checks={q:st.radio(q,['Non verificato','Conforme','Non conforme','N/A'],horizontal=True,key='h'+q) for q in GENERAL+QUESTIONS.get(category,[])};notes=st.text_area('Note / evidenze')
         if st.form_submit_button('Registra sopralluogo'):
-            if not area.strip() or 'Non verificato' in checks.values():st.error('Compilare area e tutte le verifiche.')
+            if not company or not area.strip() or 'Non verificato' in checks.values():st.error('Compilare area e tutte le verifiche.')
             else:
                 add('inspections',{'Impresa':company,'Attività':category,'Area':area,'Data':day,**checks,'Note':notes})
                 for q,v in checks.items():
@@ -145,18 +245,18 @@ elif page=='Sopralluoghi HSE':
     records('inspections')
 elif page=='Gestionale CSE':
     with st.form('cse'):
-        kind=st.selectbox('Tipologia',['Verbale coordinamento','Verbale sopralluogo']);number=st.text_input('Numero verbale');day=st.date_input('Data');company=st.selectbox('Impresa',d['companies']);summary=st.text_area('Contenuto');url=st.text_input('Link documento SharePoint');prescription=st.text_area('Prescrizione da tracciare (facoltativa)')
+        kind=st.selectbox('Tipologia',['Verbale coordinamento','Verbale sopralluogo']);number=st.text_input('Numero verbale');day=st.date_input('Data');company=company_input();summary=st.text_area('Contenuto');url=st.text_input('Link documento SharePoint');prescription=st.text_area('Prescrizione da tracciare (facoltativa)')
         if st.form_submit_button('Registra verbale'):
-            if not number.strip() or not summary.strip():st.error('Inserire numero e contenuto.')
+            if not company or not number.strip() or not summary.strip():st.error('Inserire numero e contenuto.')
             else:
                 add('cse',{'Tipo':kind,'Numero':number,'Data':day,'Impresa':company,'Contenuto':summary,'Link':url});
                 if prescription.strip():action(kind,company,prescription)
     records('cse')
 elif page=='Action Tracker':
     with st.form('new_action'):
-        company=st.selectbox('Impresa',d['companies']);description=st.text_area('Azione');owner=st.text_input('Responsabile demo');due=st.date_input('Scadenza',TODAY+timedelta(days=7))
+        company=company_input();description=st.text_area('Azione');owner=st.text_input('Responsabile');due=st.date_input('Scadenza',TODAY+timedelta(days=7))
         if st.form_submit_button('Inserisci azione'):
-            if not description.strip() or not owner.strip():st.error('Inserire azione e responsabile.')
+            if not company or not description.strip() or not owner.strip():st.error('Inserire azione e responsabile.')
             else:add('actions',{'Fonte':'Manuale','Impresa':company,'Descrizione':description,'Responsabile':owner,'Scadenza':due,'Stato':'Aperta'})
     if d['actions']:
         selected=st.selectbox('Azione da aggiornare',d['actions'],format_func=lambda x:x['ID']+' · '+x['Descrizione']);status=st.selectbox('Nuovo stato',['Aperta','In corso','Chiusa']);evidence=st.text_input('Evidenza / nota di aggiornamento');owner=st.text_input('Responsabile',selected.get('Responsabile',''))
@@ -167,21 +267,23 @@ elif page=='Action Tracker':
 elif page in ['Eventi HSE','Toolbox Talk']:
     key='events' if page=='Eventi HSE' else 'toolbox'
     with st.form(key):
-        company=st.selectbox('Impresa',d['companies']);kind=st.selectbox('Tipologia',['Near miss','Infortunio','Stop Work','Evento ambientale','Altro'] if key=='events' else ['Toolbox Talk','Sensibilizzazione']);day=st.date_input('Data');area=st.text_input('Area');description=st.text_area('Descrizione demo')
+        company=company_input();kind=st.selectbox('Tipologia',['Near miss','Infortunio','Stop Work','Evento ambientale','Altro'] if key=='events' else ['Toolbox Talk','Sensibilizzazione']);day=st.date_input('Data');area=st.text_input('Area');description=st.text_area('Descrizione')
         if st.form_submit_button('Registra'):
-            if not description.strip():st.error('Inserire descrizione.')
+            if not company or not description.strip():st.error('Inserire descrizione.')
             else:add(key,{'Impresa':company,'Tipo':kind,'Data':day,'Area':area,'Descrizione':description})
     records(key)
 elif page=='Dashboard':
     metrics();st.subheader('Azioni per stato')
     if d['actions']:st.bar_chart(pd.Series([a['Stato'] for a in d['actions']]).value_counts())
-    st.subheader('Riepilogo registri');st.dataframe(pd.DataFrame([{'Registro':k,'Registrazioni':len(d[k])} for k in ['planning','induction','vehicles','inspections','cse','actions','events','toolbox']]),hide_index=True)
+    st.subheader('Riepilogo registri');summary=[{'Registro':k,'Registrazioni':len(d[k])} for k in ['planning','induction','vehicles','inspections','cse','actions','events','toolbox','prejob']]; st.dataframe(pd.DataFrame(summary),hide_index=True); download('Dashboard',summary,'dashboard')
 elif page=='Configurazione':
     with st.form('config'):
-        contract=st.text_input('Contratto demo',d['contract']);contacts={k:st.text_input(k,v) for k,v in d['contacts'].items()};newcompany=st.text_input('Aggiungi impresa demo');labels=['SharePoint','PSC','PEE','Sinottici','Verbali CSE','Checklist','Induction','Eventi HSE']+['POS · '+c for c in d['companies']];links={k:st.text_input(k,d['links'].get(k,'')) for k in labels}
+        contract=st.text_input('Contratto',d['contract']);contacts={k:st.text_input(k,v) for k,v in d['contacts'].items()};newcompany=st.text_input('Aggiungi impresa');labels=['SharePoint','PSC','PEE','Sinottici','Verbali CSE','Checklist','Induction','Eventi HSE']+['POS · '+c for c in d['companies']];links={k:st.text_input(k,d['links'].get(k,'')) for k in labels}
         if st.form_submit_button('Salva configurazione'):
             if any(v and not v.startswith('https://') for v in links.values()):st.error('Utilizzare collegamenti HTTPS.')
             else:
                 d.update(contract=contract,contacts=contacts,links=links)
                 if newcompany.strip() and newcompany.strip() not in d['companies']:d['companies'].append(newcompany.strip())
                 st.success('Configurazione salvata nella sessione.')
+
+    download('Configurazione',[{'Campo':k,'Valore':v} for k,v in {'Contratto':d['contract'],**d['contacts'],**d['links']}.items()],'config')
