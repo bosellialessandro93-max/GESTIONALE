@@ -8,6 +8,13 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 import json
+import os
+import sqlite3
+import hmac
+from pathlib import Path
+from urllib.request import Request, urlopen
+from urllib.parse import urlparse
+
 
 st.set_page_config(page_title='HCM | Construction Management', layout='wide', page_icon='🛡️')
 st.markdown('''<style>
@@ -20,20 +27,157 @@ TODAY=date.today(); MON=TODAY-timedelta(days=TODAY.weekday())
 QUESTIONS={'Scavi':['Protezione contro franamenti verificata?','Accessi allo scavo adeguati?','Sottoservizi identificati?'],'Sollevamenti':['Piano di sollevamento disponibile?','Area di manovra segregata?','Accessori di sollevamento verificati?'],'Elettrico':['Misure contro il rischio elettrico verificate?','Procedure applicabili disponibili?']}
 GENERAL=['Pre-job effettuato?','Area delimitata e segnalata?','DPI appropriati utilizzati?','Attività coerente con POS?']
 
+def new_site(technology):
+    return {'technology':technology,'companies':[], 'contacts':{k:'' for k in ['HSE Manager','CSE','PM','Site Manager','Responsabile dei lavori','Assistente CSE','Coordinatore ambientale']},'contract':'','links':{},'planning':[], 'induction':[], 'vehicles':[], 'inspections':[], 'cse':[], 'actions':[], 'events':[], 'toolbox':[], 'prejob':[]}
+
+REGISTERS=['planning','induction','vehicles','inspections','cse','actions','events','toolbox','prejob']
+def encode(data):
+    return json.dumps(data,ensure_ascii=False,sort_keys=True,default=str,allow_nan=False)
+
+def normalize(data):
+    if not isinstance(data,dict) or not data: raise ValueError('Archivio privo di cantieri')
+    for name, item in data.items():
+        if not isinstance(name,str) or not name.strip() or not isinstance(item,dict) or not isinstance(item.get('technology'),str): raise ValueError('Anagrafica non valida')
+        base=new_site(item['technology'])
+        for k in base:
+            if k not in item or not isinstance(item[k],type(base[k])): raise ValueError('Campo non valido: '+k)
+        if not all(isinstance(x,str) for x in item['companies']): raise ValueError('Imprese non valide')
+        if not all(isinstance(x,str) for k in ['contacts','links'] for x in item[k].values()): raise ValueError('Metadati non validi')
+        for k in REGISTERS:
+            if not all(isinstance(r,dict) for r in item[k]): raise ValueError('Registro non valido: '+k)
+        for r in item['planning']:
+            if not set(COLS)<=r.keys(): raise ValueError('Sinottico non valido')
+            for k in ['Inizio','Fine']: r[k]=date.fromisoformat(str(r[k]))
+            if r['Fine']<r['Inizio']: raise ValueError('Date non valide')
+        for k,required in {'induction':['Sessione','Data','Ora','Sito','Animator','Codice documento','Argomenti','Nome','Appaltatore','ID lavoratore'],'vehicles':['Codice','Data','Controlli'],'prejob':['Attività','Data','Controlli'],'actions':['ID','Descrizione','Stato']}.items():
+            for r in item[k]:
+                if not set(required)<=r.keys(): raise ValueError('Registro incompleto: '+k)
+                if k in ['vehicles','prejob'] and (not isinstance(r['Controlli'],list) or not all(isinstance(c,dict) and {'Sezione','Controllo','Esito','Note'}<=c.keys() for c in r['Controlli'])): raise ValueError('Controlli non validi')
+        item['contacts']={**base['contacts'],**item['contacts']}
+    return data
+
+def secret(k):
+    try: return str(st.secrets.get(k,''))
+    except Exception: return os.environ.get(k,'')
+
+PASSWORD=secret('HCM_PASSWORD')
+URL=secret('HCM_SUPABASE_URL').rstrip('/')
+KEY=secret('HCM_SUPABASE_SERVICE_ROLE_KEY')
+if bool(URL)!=bool(KEY) or (URL and not PASSWORD):
+    st.error('Configurazione archivio incompleta: impostare URL, chiave e password nei Secrets.'); st.stop()
+if PASSWORD and len(PASSWORD)<12:
+    st.error('Configurare una password di almeno 12 caratteri.'); st.stop()
+if PASSWORD and not st.session_state.get('hcm_authenticated'):
+    st.title('🔐 HCM · Accesso riservato')
+    with st.form('login'):
+        candidate=st.text_input('Password',type='password')
+        if st.form_submit_button('Accedi'):
+            if hmac.compare_digest(candidate.encode(),PASSWORD.encode()):
+                st.session_state.hcm_authenticated=True; st.rerun()
+            else: st.error('Password non valida.')
+    st.stop()
+MODE='cloud' if URL else ('local' if PASSWORD else 'session')
+DB=Path(os.environ.get('HCM_SQLITE_PATH',str(Path.home()/'.hcm'/'archive.sqlite3')))
+
+def remote(method,query='',body=None):
+    parsed=urlparse(URL)
+    if parsed.scheme!='https' or not parsed.hostname or not parsed.hostname.endswith('.supabase.co') or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password: raise ValueError('URL Supabase non valido')
+    headers={'apikey':KEY,'Authorization':'Bearer '+KEY,'Content-Type':'application/json','Prefer':'return=representation'}
+    req=Request(URL+'/rest/v1/hcm_archive'+query,data=None if body is None else encode(body).encode(),headers=headers,method=method)
+    with urlopen(req,timeout=15) as response: return json.loads(response.read())
+
+def db_connect():
+    DB.parent.mkdir(parents=True,exist_ok=True)
+    con=sqlite3.connect(DB,timeout=15)
+    con.execute('CREATE TABLE IF NOT EXISTS archive (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, payload TEXT NOT NULL)')
+    return con
+
+def load_archive():
+    if MODE=='cloud':
+        rows=remote('GET','?id=eq.1&select=revision,payload')
+        if not rows: raise ValueError('Riga archivio non inizializzata')
+        return rows[0]['revision'],rows[0]['payload']
+    if MODE=='local':
+        from contextlib import closing
+        with closing(db_connect()) as con, con:
+            con.execute('INSERT OR IGNORE INTO archive VALUES (1,0,?)',(encode({}),))
+            rev,payload=con.execute('SELECT revision,payload FROM archive WHERE id=1').fetchone()
+        return rev,json.loads(payload)
+    return 0,{}
+
+def save_archive(data,revision):
+    if MODE=='cloud':
+        rows=remote('PATCH',f'?id=eq.1&revision=eq.{revision}',{'revision':revision+1,'payload':json.loads(encode(data))})
+        if len(rows)!=1: raise RuntimeError('Conflitto archivio')
+    elif MODE=='local':
+        from contextlib import closing
+        with closing(db_connect()) as con, con:
+            cur=con.execute('UPDATE archive SET payload=?, revision=revision+1 WHERE id=1 AND revision=?',(encode(data),revision))
+            if cur.rowcount!=1: raise RuntimeError('Conflitto archivio')
+    return revision+1
+
+def persist():
+    try:
+        st.session_state.hcm_revision=save_archive(st.session_state.sites,st.session_state.hcm_revision)
+        st.session_state.hcm_saved=encode(st.session_state.sites)
+        st.session_state.hcm_flash='Modifiche salvate' if MODE!='session' else 'Modifiche registrate nella sessione'
+    except Exception:
+        st.error('Salvataggio non riuscito (connessione o modifica concorrente). Scaricare il backup prima di ricaricare l’archivio.')
+        st.download_button('Scarica modifiche non salvate',encode(st.session_state.sites),'hcm_recupero.json',mime='application/json',key='emergency_backup')
+        st.stop()
+
 def init():
-    if st.session_state.get('schema_version') != 2:
-        st.session_state.schema_version=2
-        st.session_state.sites={}
-        for s,t in SITES.items():
-            st.session_state.sites[s]={'technology':t,'companies':[],'contacts':{'HSE Manager':'','CSE':'','PM':'','Site Manager':''},'contract':'','links':{},'planning':[], 'induction':[], 'vehicles':[], 'inspections':[], 'cse':[], 'actions':[], 'events':[], 'toolbox':[], 'prejob':[]}
-ICONS=dict(zip(PAGES,['⌂','▤','▦','⚙','✓','▣','♙','☑','↗','⚠','◉','▥','⚙']))
+    if st.session_state.get('schema_version')!=3:
+        try:
+            rev,data=load_archive()
+            st.session_state.sites=normalize(data) if data else (st.session_state.get('sites') or {s:new_site(t) for s,t in SITES.items()})
+            st.session_state.hcm_revision=rev
+            st.session_state.schema_version=3
+            st.session_state.hcm_saved=encode(st.session_state.sites)
+        except Exception:
+            st.error('Impossibile aprire l’archivio. Verificare connessione e configurazione. Nessun dato è stato sovrascritto.');st.stop()
+    elif MODE!='session' and encode(st.session_state.sites)==st.session_state.hcm_saved:
+        try:
+            rev,data=load_archive()
+            if rev!=st.session_state.hcm_revision:
+                st.session_state.sites=normalize(data);st.session_state.hcm_revision=rev;st.session_state.hcm_saved=encode(st.session_state.sites)
+        except Exception:
+            st.error('Archivio non raggiungibile. Riprova prima di modificare i dati.');st.stop()
+    elif MODE!='session':
+        # A failed save must not be silently overwritten by a later edit.
+        st.error('Sono presenti modifiche non salvate. Scaricare il backup e ricaricare l’archivio.')
+        st.download_button('Scarica recupero',encode(st.session_state.sites),'hcm_recupero.json',mime='application/json')
+        if st.button('Ricarica archivio (scarta modifiche locali)'):
+            st.session_state.pop('sites',None);st.session_state.schema_version=0;st.rerun()
+        st.stop()
+
+ICONS=dict(zip(PAGES,['🏠','📁','📅','🚜','🔍','📋','👥','☑️','🎯','⚠️','💬','📊','⚙️']))
 init()
+def switch_site():
+    # Reset explicit form widgets to avoid carrying input across sites.
+    for k in list(st.session_state.keys()):
+        if k.startswith(('vehicle_','pj_')) or k=='ind_rows' or k.startswith('hquestion_'):
+            del st.session_state[k]
+
 with st.sidebar:
     st.title('HCM')
     st.caption('CONSTRUCTION MANAGEMENT')
-    site=st.selectbox('Cantiere',list(st.session_state.sites))
+    if st.session_state.get('hcm_pending_site'):
+        st.session_state.hcm_site=st.session_state.pop('hcm_pending_site')
+    if st.session_state.get('hcm_site') not in st.session_state.sites: st.session_state.hcm_site=next(iter(st.session_state.sites))
+    site=st.selectbox('Cantiere',list(st.session_state.sites),key='hcm_site',on_change=switch_site)
+    with st.expander('➕ Nuovo cantiere', expanded=True):
+        with st.form('create_site',clear_on_submit=True):
+            name=st.text_input('Nome cantiere'); tech=st.selectbox('Tecnologia',['Wind','Solar','BESS','Altro'])
+            if st.form_submit_button('Crea cantiere'):
+                name=name.strip()
+                if not name or any(name.casefold()==n.casefold() for n in st.session_state.sites): st.error('Nome mancante o già presente.')
+                else:
+                    st.session_state.sites[name]=new_site(tech);persist();switch_site();st.session_state.hcm_pending_site=name;st.rerun()
     page=st.radio('Navigazione',PAGES,label_visibility='collapsed',format_func=lambda p: ICONS.get(p,'')+'  '+p)
-    st.caption('v0.3 · Corporate workspace')
+    st.caption('v0.4 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
+    if PASSWORD and st.button('Esci'):
+        st.session_state.clear();st.rerun()
 d=st.session_state.sites[site]
 st.caption(f'HCM  /  {site}  /  {page}')
 st.title(ICONS.get(page,'')+'  '+page)
@@ -60,6 +204,11 @@ st.markdown("""
   </div>
 </div>
 """, unsafe_allow_html=True)
+if MODE=='session': st.caption('Archivio di sessione · Salvataggio permanente non attivo. Configurare l’archivio prima di inserire informazioni riservate.')
+elif MODE=='local': st.caption('Archivio locale attivo. Su Streamlit Cloud la conservazione dopo riavvii non è garantita.')
+else: st.caption('Archivio cloud collegato.')
+if st.session_state.get('hcm_flash'): st.success(st.session_state.pop('hcm_flash'))
+
 def format_sheet(ws,headers,widths):
     for i,w in enumerate(widths,1): ws.column_dimensions[get_column_letter(i)].width=w
     for row in ws.iter_rows():
@@ -119,7 +268,7 @@ def records(key):
 
 def add(key,values):
     if 'Impresa' in values and not values['Impresa']: st.error('Indicare impresa.'); return
-    d[key].append({'ID':uuid4().hex[:10],**values}); st.success('Registrazione aggiunta alla sessione.')
+    d[key].append({'ID':uuid4().hex[:10],**values}); st.success('Registrazione aggiunta.')
 
 def action(source,company,description):
     d['actions'].append({'ID':uuid4().hex[:10],'Fonte':source,'Impresa':company,'Descrizione':description,'Scadenza':TODAY+timedelta(days=7),'Stato':'Aperta'})
@@ -169,11 +318,11 @@ elif page=='Sinottici':
         else: st.info('Nessuna attività nel periodo selezionato.')
     download('Sinottico',d['planning'],'planning',COLS)
     with st.expander('Aggiungi attività'):
-        with st.form('planning'):
+        with st.form(site+'::planning'):
             company=company_input(); activity=st.text_input('Attività'); area=st.text_input('Area'); begin=st.date_input('Inizio',ref); finish=st.date_input('Fine',ref); workers=st.number_input('Numero lavoratori',min_value=0,step=1); machines=st.text_input('Mezzi'); pos=st.text_input('Riferimento POS')
             if st.form_submit_button('Salva attività'):
                 if not company or not activity.strip() or not area.strip() or finish<begin: st.error('Compilare attività e area; verificare le date.')
-                else: d['planning'].append(dict(zip(COLS,[company,activity.strip(),area.strip(),begin,finish,workers,machines,pos]))); st.rerun()
+                else: d['planning'].append(dict(zip(COLS,[company,activity.strip(),area.strip(),begin,finish,workers,machines,pos]))); persist(); st.rerun()
     with st.expander('Importa sinottico Excel'):
         buffer=BytesIO();pd.DataFrame(columns=COLS).to_excel(buffer,index=False);st.download_button('Scarica modello Excel',buffer.getvalue(),'modello_sinottico.xlsx')
         upload=st.file_uploader('File Excel conforme al modello',type=['xlsx'])
@@ -188,12 +337,12 @@ elif page=='Sinottici':
                     a=pd.to_datetime(r.Inizio,errors='raise').date();b=pd.to_datetime(r.Fine,errors='raise').date();n=float(r.Lavoratori)
                     if b<a or n<0 or not n.is_integer():raise ValueError('Date o numero lavoratori non validi')
                     batch.append(dict(zip(COLS,[r.Impresa,str(r.Attività).strip(),str(r.Area).strip(),a,b,int(n),'' if pd.isna(r.Mezzi) else str(r.Mezzi),'' if pd.isna(r.POS) else str(r.POS)])))
-                d['planning'].extend([r for r in batch if r not in d['planning']]);st.success('Importazione completata.');st.rerun()
+                d['planning'].extend([r for r in batch if r not in d['planning']]);st.success('Importazione completata.');persist();st.rerun()
             except Exception as e:st.error(f'Importazione annullata: {e}')
 elif page=='Induction':
     st.subheader('Registro induction lavoratori')
     st.caption('Intestazione sessione, elenco partecipanti e spazio firma da compilare sul registro stampato.')
-    with st.form('induction'):
+    with st.form(site+'::induction'):
         a,b,c=st.columns(3); day=a.date_input('Data'); hour=b.time_input('Ora'); location=c.text_input('Sito / area')
         trainer=st.text_input('Animator / formatore'); doc=st.text_input('Codice documento'); topics=st.text_area('Argomenti trattati')
         participants=st.data_editor(pd.DataFrame([{'Nome':'','Appaltatore':'','ID lavoratore':'','Firma':''}]),num_rows='dynamic',hide_index=True,column_config={'Firma':st.column_config.TextColumn('Firma (su carta)',disabled=True)},key='ind_rows')
@@ -215,7 +364,7 @@ elif page=='Induction':
 elif page=='Checklist mezzi':
     groups=['Cabina','Impianto idraulico','Accesso','Segnalazioni e allarmi','Carrozzeria','Trazione']
     st.caption('Scheda strutturata per sezioni; inserire i controlli approvati. Nessun esito equivale a un’autorizzazione.')
-    with st.form('vehicle'):
+    with st.form(site+'::vehicle'):
         a,b,c=st.columns(3); company=company_input(); vehicle=a.text_input('Macchina operatrice'); code=b.text_input('Codice macchinario'); day=c.date_input('Data verifica')
         a,b,c=st.columns(3); maker=a.text_input('Casa costruttrice'); model=b.text_input('Modello'); serial=c.text_input('Numero serie')
         a,b,c=st.columns(3); owner=a.text_input('Proprietà'); rental=b.selectbox('Nolo',['','Caldo','Freddo','Non applicabile']); role=c.selectbox('Ruolo',['','Appaltatore principale','Subappaltatore','Terzo'])
@@ -238,7 +387,7 @@ elif page=='Checklist mezzi':
         download_check('Guida ispezione veicolo',r,r['Controlli'],['OK','NO','NA'],'vehicle_sheet')
 elif page=='Pre-Job Check':
     st.caption('Modulo distinto dal sinottico. Compilare con i controlli approvati; le firme restano da acquisire.')
-    with st.form('prejob'):
+    with st.form(site+'::prejob'):
         company=company_input(); a,b,c=st.columns(3); day=a.date_input('Data'); hour=b.time_input('Ora'); area=c.text_input('Area impianto'); activity=st.text_area('Descrizione attività'); ptw=st.text_input('Riferimento PTW / POS'); supervisor=st.text_input('Preposto lavori impresa'); workers=st.text_area('Lavoratori (uno per riga)')
         checks=[]
         for g in ['Documentazione safety','Organizzazione attività','Ambiente di lavoro, interferenze, ordine e pulizia','Metodologia di lavoro','Verifica DPI/DPC ed attrezzature']:
@@ -254,8 +403,8 @@ elif page=='Pre-Job Check':
 elif page=='Sopralluoghi HSE':
     company=company_input(); category=st.selectbox('Lavorazione',list(QUESTIONS)+['Altro']);area=st.text_input('Area');day=st.date_input('Data sopralluogo')
     st.caption('Checklist dimostrativa, non sostitutiva delle verifiche previste.')
-    with st.form('inspection'):
-        checks={q:st.radio(q,['Non verificato','Conforme','Non conforme','N/A'],horizontal=True,key='h'+q) for q in GENERAL+QUESTIONS.get(category,[])};notes=st.text_area('Note / evidenze')
+    with st.form(site+'::inspection'):
+        checks={q:st.radio(q,['Non verificato','Conforme','Non conforme','N/A'],horizontal=True,key='hquestion_'+q) for q in GENERAL+QUESTIONS.get(category,[])};notes=st.text_area('Note / evidenze')
         if st.form_submit_button('Registra sopralluogo'):
             if not company or not area.strip() or 'Non verificato' in checks.values():st.error('Compilare area e tutte le verifiche.')
             else:
@@ -264,7 +413,7 @@ elif page=='Sopralluoghi HSE':
                     if v=='Non conforme':action('Sopralluogo HSE',company,area+' · '+q)
     records('inspections')
 elif page=='Gestionale CSE':
-    with st.form('cse'):
+    with st.form(site+'::cse'):
         kind=st.selectbox('Tipologia',['Verbale coordinamento','Verbale sopralluogo']);number=st.text_input('Numero verbale');day=st.date_input('Data');company=company_input();summary=st.text_area('Contenuto');url=st.text_input('Link documento SharePoint');prescription=st.text_area('Prescrizione da tracciare (facoltativa)')
         if st.form_submit_button('Registra verbale'):
             if not company or not number.strip() or not summary.strip():st.error('Inserire numero e contenuto.')
@@ -273,7 +422,7 @@ elif page=='Gestionale CSE':
                 if prescription.strip():action(kind,company,prescription)
     records('cse')
 elif page=='Action Tracker':
-    with st.form('new_action'):
+    with st.form(site+'::new_action'):
         company=company_input();description=st.text_area('Azione');owner=st.text_input('Responsabile');due=st.date_input('Scadenza',TODAY+timedelta(days=7))
         if st.form_submit_button('Inserisci azione'):
             if not company or not description.strip() or not owner.strip():st.error('Inserire azione e responsabile.')
@@ -286,7 +435,7 @@ elif page=='Action Tracker':
     records('actions')
 elif page in ['Eventi HSE','Toolbox Talk']:
     key='events' if page=='Eventi HSE' else 'toolbox'
-    with st.form(key):
+    with st.form(site+'::'+key):
         company=company_input();kind=st.selectbox('Tipologia',['Near miss','Infortunio','Stop Work','Evento ambientale','Altro'] if key=='events' else ['Toolbox Talk','Sensibilizzazione']);day=st.date_input('Data');area=st.text_input('Area');description=st.text_area('Descrizione')
         if st.form_submit_button('Registra'):
             if not company or not description.strip():st.error('Inserire descrizione.')
@@ -297,13 +446,44 @@ elif page=='Dashboard':
     if d['actions']:st.bar_chart(pd.Series([a['Stato'] for a in d['actions']]).value_counts())
     st.subheader('Riepilogo registri');summary=[{'Registro':k,'Registrazioni':len(d[k])} for k in ['planning','induction','vehicles','inspections','cse','actions','events','toolbox','prejob']]; st.dataframe(pd.DataFrame(summary),hide_index=True); download('Dashboard',summary,'dashboard')
 elif page=='Configurazione':
-    with st.form('config'):
+    with st.form(site+'::config'):
         contract=st.text_input('Contratto',d['contract']);contacts={k:st.text_input(k,v) for k,v in d['contacts'].items()};newcompany=st.text_input('Aggiungi impresa');labels=['SharePoint','PSC','PEE','Sinottici','Verbali CSE','Checklist','Induction','Eventi HSE']+['POS · '+c for c in d['companies']];links={k:st.text_input(k,d['links'].get(k,'')) for k in labels}
         if st.form_submit_button('Salva configurazione'):
             if any(v and not v.startswith('https://') for v in links.values()):st.error('Utilizzare collegamenti HTTPS.')
             else:
                 d.update(contract=contract,contacts=contacts,links=links)
                 if newcompany.strip() and newcompany.strip() not in d['companies']:d['companies'].append(newcompany.strip())
-                st.success('Configurazione salvata nella sessione.')
+                st.success('Configurazione aggiornata.')
 
     download('Configurazione',[{'Campo':k,'Valore':v} for k,v in {'Contratto':d['contract'],**d['contacts'],**d['links']}.items()],'config')
+
+    st.divider(); st.subheader('💾 Archivio e backup')
+    st.download_button('Scarica backup completo di tutti i cantieri',encode(st.session_state.sites),'hcm_backup.json',mime='application/json')
+    uploaded=st.file_uploader('Ripristina backup JSON',type=['json'],key='backup_upload')
+    confirm=st.checkbox('Confermo la sostituzione di tutti i cantieri e registri')
+    if st.button('Ripristina archivio',disabled=not(uploaded and confirm)):
+        try:
+            if uploaded.size>20_000_000: raise ValueError('Backup troppo grande')
+            restored=normalize(json.loads(uploaded.getvalue()))
+        except Exception:
+            st.error('Backup non valido. Archivio invariato.')
+        else:
+            st.session_state.sites=restored;persist();switch_site();st.session_state.hcm_pending_site=next(iter(restored));st.rerun()
+    with st.expander('Impostazioni di conservazione'):
+        st.markdown('**Locale:** impostare `HCM_PASSWORD` nei Secrets di Streamlit. Il database SQLite rimane disponibile finché il disco del server viene conservato.')
+        st.markdown('**Cloud:** usare un progetto Supabase autorizzato. Creare la tabella tramite SQL Editor e configurare i Secrets. Non inserire credenziali nel repository.')
+        st.code("""create table if not exists public.hcm_archive (
+  id integer primary key check (id = 1),
+  revision bigint not null default 0,
+  payload jsonb not null default '{}'::jsonb
+);
+alter table public.hcm_archive enable row level security;
+revoke all on public.hcm_archive from anon, authenticated;
+grant select, update on public.hcm_archive to service_role;
+insert into public.hcm_archive (id) values (1) on conflict do nothing;""",language='sql')
+        st.code('HCM_PASSWORD = "password-lunga-e-casuale"\nHCM_SUPABASE_URL = "https://PROGETTO.supabase.co"\nHCM_SUPABASE_SERVICE_ROLE_KEY = "CHIAVE_SERVER_LEGACY"',language='toml')
+        st.caption('Accesso con password condivisa: non sostituisce autenticazione aziendale, ruoli, audit e autorizzazioni per dati personali.')
+
+# Save all changed registers and linked actions together in one transaction.
+if encode(st.session_state.sites)!=st.session_state.hcm_saved:
+    persist()
