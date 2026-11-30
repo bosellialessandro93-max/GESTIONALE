@@ -29,6 +29,46 @@ TODAY=date.today(); MON=TODAY-timedelta(days=TODAY.weekday())
 QUESTIONS={'Scavi':['Protezione contro franamenti verificata?','Accessi allo scavo adeguati?','Sottoservizi identificati?'],'Sollevamenti':['Piano di sollevamento disponibile?','Area di manovra segregata?','Accessori di sollevamento verificati?'],'Elettrico':['Misure contro il rischio elettrico verificate?','Procedure applicabili disponibili?']}
 GENERAL=['Pre-job effettuato?','Area delimitata e segnalata?','DPI appropriati utilizzati?','Attività coerente con POS?']
 
+
+QUESTIONS.update({
+ 'Allestimento e viabilità':['Accessi, percorsi e separazione pedoni/mezzi definiti?','Viabilità mantenuta e segnalata?','Servizi e apprestamenti disponibili?'],
+ 'Movimento terra e rilevati':['Stabilità del terreno e pendenze valutate?','Distanze da scarpate e mezzi in movimento rispettate?','Retromarcia e manovre gestite?'],
+ 'Fondazioni e armature':['Ferri sporgenti protetti?','Armature stabilizzate nelle fasi transitorie?','Accessi e protezioni contro caduta predisposti?'],
+ 'Casserature e getti':['Casserature e puntellamenti verificati?','Area pompa e tubazioni gestita?','Contatto con calcestruzzo prevenuto?'],
+ 'Demolizioni':['Sequenza e stabilità residua verificate?','Area di caduta materiali segregata?','Polveri e sottoservizi gestiti?'],
+ 'Lavori in quota e coperture':['Protezione collettiva o sistema anticaduta idoneo?','Accessi e ancoraggi verificati?','Recupero in emergenza pianificato?'],
+ 'Ponteggi e trabattelli':['Configurazione e documenti applicabili verificati?','Piani di lavoro, accessi e parapetti integri?'],
+ 'PLE':['Terreno e stabilizzatori verificati?','Operatori abilitati e procedura di recupero disponibile?','Interferenze e condizioni meteo valutate?'],
+ 'Montaggio aerogeneratori':['Limiti meteo del costruttore rispettati?','Sequenza di montaggio e zone interdette definite?','Accesso torre e recupero in quota gestiti?'],
+ 'Montaggio strutture fotovoltaiche':['Stabilità delle strutture durante il montaggio verificata?','Utensili e movimentazione manuale gestiti?'],
+ 'Posa moduli fotovoltaici':['Rischio elettrico in presenza di irraggiamento gestito?','Movimentazione pannelli e vento valutati?'],
+ 'Installazione BESS':['Movimentazione container e interferenze gestite?','Rischi specifici batterie e indicazioni del costruttore considerati?','Misure di emergenza e segregazione disponibili?'],
+ 'Posa cavi e cavidotti':['Bobine stabilizzate e attrezzature di tiro verificate?','Zone di tiro e punti di schiacciamento segregati?'],
+ 'TOC e perforazioni':['Sottoservizi e tracciato verificati?','Zone di rotazione e pressione segregate?','Gestione fluidi e sversamenti prevista?'],
+ 'Montaggio SSE e apparecchiature AT/MT/BT':['Interferenze con parti attive valutate?','Stabilità e movimentazione apparecchiature verificate?'],
+ 'Prove e commissioning':['Confini di prova e accessi definiti?','Responsabili e comunicazioni di prova identificati?','Energie pericolose e ripristino gestiti?'],
+ 'Lavori a caldo':['Materiali combustibili e sorgenti di innesco gestiti?','Presidi antincendio e permessi applicabili disponibili?'],
+ 'Spazi confinati':['Qualificazione e procedura applicabili verificate?','Atmosfera, sorveglianza e recupero gestiti?'],
+ 'Trasporti e scarico materiali':['Piano scarico e appoggi verificati?','Area manovra segregata e carichi assicurati?'],
+ 'Movimentazione manuale':['Peso, ingombro e ausili valutati?','Percorsi e modalità di movimentazione adeguati?'],
+ 'Utensili e macchine da banco':['Protezioni e dispositivi di arresto integri?','Operatori istruiti e materiali stabilizzati?'],
+ 'Manutenzione e riparazioni':['Energie residue e avviamenti intempestivi prevenuti?','Attrezzature e procedure di manutenzione adeguate?'],
+ 'Sostanze chimiche e rifornimenti':['Schede di sicurezza e contenimento disponibili?','Stoccaggio e protezioni adeguati?'],
+ 'Asfaltatura e lavori stradali':['Separazione traffico e area lavori verificata?','Esposizione a materiali caldi e fumi gestita?'],
+ 'Rilievi, topografia e campionamenti':['Accessi e interferenze con mezzi valutati?','Lavoro isolato e comunicazioni di emergenza gestiti?'],
+ 'Vegetazione e sfalcio':['Area di proiezione materiali segregata?','Attrezzature e protezioni idonee?'],
+ 'Pulizia e gestione rifiuti':['Materiali e rifiuti segregati correttamente?','Percorsi e aree di deposito sicuri?'],
+ 'Lavori meccanici':['Componenti stabilizzati e energie isolate dove necessario?','Zone di schiacciamento e utensili gestiti?'],
+ 'Lavoro notturno':['Illuminazione, visibilità e comunicazioni adeguate?','Organizzazione emergenze e affaticamento valutate?'],
+ 'Altro':[]})
+VEHICLE_GROUPS = {
+ 'Cabina':['Pulizia','Stato delle cinture','Estintore','Strumentazione identificata correttamente','Pedaliere in buone condizioni','Finestrini/Tergicristalli/Parabrezza/Griglie di protezione','Specchietti retrovisori','Manuale operativo disponibile sul mezzo'],
+ 'Impianto idraulico':['Fuoriuscita olio idraulico/Gasolio/Diesel/Aria','Sistemi di tenuta','Deterioramento tubi flessibili olio in pressione'],
+ 'Accesso':['Corrimano','Appoggi'],
+ 'Segnalazioni e allarmi':['Clacson','Avviso della retromarcia','Segnalatore lampeggiante','Porte su entrambi i lati','Allarmi sul cruscotto','Cunei per bloccare le ruote'],
+ 'Carrozzeria':['Colore carrozzeria','Corrosione','Deformazioni','Rotture','Targa e logo'],
+ 'Trazione':['Pneumatici/Cingolato','Ruote','Rotture','Freno di stazionamento']}
+
 def new_site(technology):
     return {'technology':technology,'companies':[], 'contacts':{k:'' for k in ['HSE Manager','CSE','PM','Site Manager','Responsabile dei lavori','Assistente CSE','Coordinatore ambientale']},'contract':'','links':{},'planning':[], 'induction':[], 'vehicles':[], 'inspections':[], 'cse':[], 'actions':[], 'events':[], 'toolbox':[], 'prejob':[]}
 
@@ -108,7 +148,7 @@ def remote(method,query='',body=None):
         raise ArchiveError('URL non valido: utilizzare https://ID-PROGETTO.supabase.co nei Secrets.')
     if KEY.startswith('sb_publishable_'):
         raise ArchiveError('Chiave pubblicabile non valida per questo archivio. Usare la chiave segreta sb_secret_ o service_role legacy.')
-    headers={'apikey':KEY,'Content-Type':'application/json','Accept':'application/json','Prefer':'return=representation','User-Agent':'HCM-Server/0.6'}
+    headers={'apikey':KEY,'Content-Type':'application/json','Accept':'application/json','Prefer':'return=representation','User-Agent':'HCM-Server/0.7'}
     if not KEY.startswith('sb_secret_'):
         headers['Authorization']='Bearer '+KEY
     req=Request(URL+'/rest/v1/hcm_archive'+query,data=None if body is None else encode(body).encode(),headers=headers,method=method)
@@ -233,7 +273,7 @@ with st.sidebar:
                 else:
                     st.session_state.sites[name]=new_site(tech);persist();switch_site();st.session_state.hcm_pending_site=name;st.rerun()
     page=st.radio('Navigazione',PAGES,label_visibility='collapsed',format_func=lambda p: ICONS.get(p,'')+'  '+p)
-    st.caption('v0.6 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
+    st.caption('v0.7 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
     if PASSWORD and st.button('Esci'):
         st.session_state.clear();st.rerun()
 d=st.session_state.sites[site]
@@ -312,6 +352,83 @@ def workbook(title, rows, columns=None):
     ws.sheet_properties.pageSetUpPr.fitToPage=True; ws.page_setup.orientation='landscape'; ws.page_setup.fitToWidth=1; ws.page_setup.fitToHeight=0
     out=BytesIO(); wb.save(out); return out.getvalue()
 
+
+def sheet_bytes(wb):
+    out=BytesIO(); wb.save(out); return out.getvalue()
+
+def safe_cells(ws):
+    for row in ws.iter_rows():
+        for c in row:
+            if c.data_type=='f': c.data_type='s'
+
+def planning_export(rows,start,end):
+    # Provisional graphical export, until the original weekly template is supplied.
+    from openpyxl import load_workbook
+    wb=load_workbook(BytesIO(workbook('Registro sinottico',rows,COLS)))
+    ws=wb.create_sheet('Sinottico',0)
+    days=[start+timedelta(days=i) for i in range((end-start).days)]
+    ws.append(['SINOTTICO OPERATIVO | '+site]); ws.merge_cells(start_row=1,start_column=1,end_row=1,end_column=8+len(days))
+    ws.append(['Periodo',str(start)+' – '+str(end-timedelta(days=1))]); ws.merge_cells('B2:H2')
+    ws.append(COLS+days)
+    palette=['1666AD','008C83','8A6BC0','D79A29','476C88']; colors={c:palette[i%len(palette)] for i,c in enumerate(dict.fromkeys(r['Impresa'] for r in rows))}
+    for r in rows:
+        a=date.fromisoformat(str(r['Inizio'])[:10]); b=date.fromisoformat(str(r['Fine'])[:10]); ws.append([r.get(c,'') for c in COLS]+['●' if a<=day<=b else '' for day in days]); n=ws.max_row
+        for i,day in enumerate(days,9):
+            if a<=day<=b:
+                cell=ws.cell(n,i);cell.fill=PatternFill('solid',fgColor=colors[r['Impresa']]);cell.font=Font(color='FFFFFF',bold=True);cell.alignment=Alignment(horizontal='center',vertical='center')
+    format_sheet(ws,[1,3],[24,40,20,15,15,12,30,28]+[12]*len(days))
+    for c in ws[3][8:]: c.number_format='ddd dd/mm';c.alignment=Alignment(horizontal='center',wrap_text=True)
+    for row in ws.iter_rows(min_row=4,min_col=9):
+        for c in row: c.alignment=Alignment(horizontal='center',vertical='center')
+    ws.freeze_panes='I4';ws.page_setup.orientation='landscape';ws.page_setup.paperSize=ws.PAPERSIZE_A3;ws.print_title_rows='1:3';safe_cells(ws)
+    return sheet_bytes(wb)
+
+def vehicle_export(record):
+    wb=Workbook();ws=wb.active;ws.title='Guida ispezione veicolo';headers=[1,3,9,14]
+    ws.append(['HCM | MACCHINARIO','Guida Ispezione Veicolo','Versione','0','Data',str(record.get('Data',''))])
+    ws.append(['Codice macchinario',record.get('Codice',''),'Cantiere',site,'Impresa',record.get('Impresa','')])
+    ws.append(['Verifiche mensili prima dell’utilizzo']);ws.merge_cells('A3:F3')
+    ws.append(['Dichiarazione contrattuale',record.get('Ruolo',''),'Macchina operatrice',record.get('Mezzo',''),'Foto / riferimento',record.get('Foto','')])
+    ws.append(['Responsabile macchina',record.get('Responsabile',''),'Responsabile HSE',record.get('HSE',''),'HSE struttura in sito',record.get('HSE sito','')])
+    ws.append(['Firma','','Firma','','Firma',''])
+    ws.append(['Data approvazione / validità',record.get('Approvazione / validità',''),'Approvato fino al',record.get('Validità fino al','')])
+    ws.append(['Proprietà',record.get('Proprietà',''),'Nolo',record.get('Nolo',''),'Ruolo',record.get('Ruolo','')])
+    ws.append(['IDENTIFICAZIONE E DOCUMENTAZIONE']);ws.merge_cells('A9:F9')
+    ws.append(['Casa costruttrice',record.get('Costruttore',''),'Modello',record.get('Modello',''),'N° serie',record.get('Serie','')])
+    ws.append(['Documentazione e manutenzione',record.get('Documentazione','')]);ws.merge_cells('B11:F11')
+    ws.append(['Note generali',record.get('Note','')]);ws.merge_cells('B12:F12')
+    ws.append([]);ws.append(['LISTA DI RISCONTRO']);ws.merge_cells('A14:F14')
+    if record.get('Verifiche documentali'):
+        ws.append(['VERIFICHE DOCUMENTALI']);headers.append(ws.max_row);ws.merge_cells(start_row=ws.max_row,start_column=1,end_row=ws.max_row,end_column=6)
+        for label,value in record['Verifiche documentali'].items(): ws.append([label,value])
+    checks=record.get('Controlli',[])
+    for group in dict.fromkeys([*VEHICLE_GROUPS,*[c['Sezione'] for c in checks]]):
+        ws.append([group,'Controllo','OK','NO','NA','Note']);headers.append(ws.max_row)
+        for c in [x for x in checks if x['Sezione']==group]:
+            ws.append(['',c['Controllo'],*['X' if c['Esito']==v else '' for v in ['OK','NO','NA']],c.get('Note','')])
+    format_sheet(ws,headers,[28,56,20,20,24,42]);ws.page_setup.orientation='landscape';ws.print_title_rows='1:3';ws.freeze_panes='C15';safe_cells(ws)
+    return sheet_bytes(wb)
+
+def inspection_rows(record):
+    if isinstance(record.get('Controlli'),list): return record['Controlli']
+    return [{'Sezione':'Controlli precedenti','Controllo':k,'Esito':v,'Note':'','Azione ID':''} for k,v in record.items() if isinstance(v,str) and v in ('Conforme','Non conforme','N/A','Non verificato')]
+
+def inspection_export(record,actions):
+    wb=Workbook();ws=wb.active;ws.title='Sopralluogo HSE';headers=[1]
+    ws.append(['HCM | VERBALE SOPRALLUOGO HSE']);ws.merge_cells('A1:G1')
+    for k,v in [('Cantiere',site),*[(k,record.get(k,'')) for k in ['ID','Data','Impresa','Area','Attività','Verificatore','Riferimento POS','Note']]]:
+        ws.append([k,str(v)]);ws.merge_cells(start_row=ws.max_row,start_column=2,end_row=ws.max_row,end_column=7)
+    ws.append(['Sezione','Controllo','Conforme','Non conforme','N/A','Note / evidenze','Azione ID']);headers.append(ws.max_row)
+    for c in inspection_rows(record):
+        ws.append([c['Sezione'],c['Controllo'],*['X' if c['Esito']==v else '' for v in ['Conforme','Non conforme','N/A']],c.get('Note',''),c.get('Azione ID','')])
+    ws.append(['Firma verificatore','','Firma referente impresa']);format_sheet(ws,headers,[32,70,14,16,12,50,20]);ws.page_setup.orientation='landscape'
+    a=wb.create_sheet('Azioni collegate');cols=['ID','Fonte','Impresa','Descrizione','Responsabile','Scadenza','Stato','Evidenza'];a.append(cols)
+    ids={c.get('Azione ID') for c in inspection_rows(record)}
+    for r in actions:
+        if r.get('ID') in ids or (r.get('Sopralluogo ID') and r.get('Sopralluogo ID')==record.get('ID')): a.append([str(r.get(k,'')) for k in cols])
+    format_sheet(a,[1],[20,25,28,72,32,18,18,48]);a.freeze_panes='A2';safe_cells(ws);safe_cells(a);return sheet_bytes(wb)
+
+
 def download(title, rows, key, columns=None):
     st.download_button('⬇  Scarica Excel · '+title,workbook(title,rows,columns),key+'.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='xlsx_'+key)
 
@@ -375,7 +492,9 @@ elif page=='Sinottici':
                     if a['Area']==b['Area'] and a['Impresa']!=b['Impresa'] and max(a['Inizio'],b['Inizio'])<=min(a['Fine'],b['Fine']): st.warning(f"Potenziale sovrapposizione: {a['Area']} · {a['Impresa']} / {b['Impresa']}")
             st.dataframe(df[COLS],hide_index=True,use_container_width=True)
         else: st.info('Nessuna attività nel periodo selezionato.')
-    download('Sinottico',d['planning'],'planning',COLS)
+    selected_rows=[r for r in d['planning'] if (not companies or r['Impresa'] in companies) and r['Inizio']<end and r['Fine']>=start]
+    st.download_button('⬇ Scarica sinottico grafico del periodo',planning_export(selected_rows,start,end),'sinottico_periodo.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    download('Registro completo sinottici',d['planning'],'planning',COLS)
     with st.expander('Aggiungi attività'):
         with st.form(site+'::planning'):
             company=company_input(); activity=st.text_input('Attività'); area=st.text_input('Area'); begin=st.date_input('Inizio',ref); finish=st.date_input('Fine',ref); workers=st.number_input('Numero lavoratori',min_value=0,step=1); machines=st.text_input('Mezzi'); pos=st.text_input('Riferimento POS')
@@ -428,23 +547,27 @@ elif page=='Checklist mezzi':
         a,b,c=st.columns(3); company=company_input(); vehicle=a.text_input('Macchina operatrice'); code=b.text_input('Codice macchinario'); day=c.date_input('Data verifica')
         a,b,c=st.columns(3); maker=a.text_input('Casa costruttrice'); model=b.text_input('Modello'); serial=c.text_input('Numero serie')
         a,b,c=st.columns(3); owner=a.text_input('Proprietà'); rental=b.selectbox('Nolo',['','Caldo','Freddo','Non applicabile']); role=c.selectbox('Ruolo',['','Appaltatore principale','Subappaltatore','Terzo'])
-        inspector=st.text_input('Responsabile macchina / verificatore'); hse=st.text_input('Responsabile HSE'); sitehse=st.text_input('HSE struttura in sito'); approval=st.text_input('Data approvazione / validità (se applicabile)'); photo=st.text_input('Riferimento foto'); docs=st.text_area('Documentazione e manutenzione')
+        inspector=st.text_input('Responsabile macchina / verificatore'); hse=st.text_input('Responsabile HSE'); sitehse=st.text_input('HSE struttura in sito'); approval=st.text_input('Data approvazione / validità (se applicabile)'); photo=st.text_input('Riferimento foto'); valid_until=st.text_input('Approvato fino al (se applicabile)'); docs=st.text_area('Documentazione e manutenzione'); doc_checks={}
+        for label in ['Manuale operatore','Certificato di conformità','Libretto di manutenzione','Piano di manutenzione','Elenco interventi','Interventi presi in carico','Interventi non eseguiti','Interventi non eseguiti presi in carico']:
+            doc_checks[label]=st.selectbox(label,['Da verificare','Sì','No','N/A'],key='vehicle_doc_'+label)
         checks=[]
         for g in groups:
             st.markdown('**'+g+'**')
-            frame=st.data_editor(pd.DataFrame([{'Controllo':'','Esito':'','Note':''}]),num_rows='dynamic',hide_index=True,key='vehicle_'+g,column_config={'Esito':st.column_config.SelectboxColumn('Esito',options=['OK','NO','NA'])})
+            frame=st.data_editor(pd.DataFrame([{'Controllo':q,'Esito':'','Note':''} for q in VEHICLE_GROUPS[g]]),num_rows='dynamic',hide_index=True,key='vehicle_'+g,column_config={'Esito':st.column_config.SelectboxColumn('Esito',options=['OK','NO','NA'])})
             checks.extend({'Sezione':g,**r} for r in frame.fillna('').to_dict('records') if str(r['Controllo']).strip())
         notes=st.text_area('Note generali')
         if st.form_submit_button('Registra controllo'):
             if not all([company,vehicle.strip(),code.strip(),inspector.strip()]) or not checks or any(r['Esito'] not in ['OK','NO','NA'] for r in checks): st.error('Compilare dati e almeno un controllo con esito.')
             else:
-                add('vehicles',{'Impresa':company,'Mezzo':vehicle,'Codice':code,'Data':day,'Costruttore':maker,'Modello':model,'Serie':serial,'Proprietà':owner,'Nolo':rental,'Ruolo':role,'Responsabile':inspector,'HSE':hse,'HSE sito':sitehse,'Approvazione / validità':approval,'Foto':photo,'Documentazione':docs,'Controlli':checks,'Note':notes})
+                add('vehicles',{'Impresa':company,'Mezzo':vehicle,'Codice':code,'Data':day,'Costruttore':maker,'Modello':model,'Serie':serial,'Proprietà':owner,'Nolo':rental,'Ruolo':role,'Responsabile':inspector,'HSE':hse,'HSE sito':sitehse,'Approvazione / validità':approval,'Foto':photo,'Validità fino al':valid_until,'Documentazione':docs,'Verifiche documentali':doc_checks,'Controlli':checks,'Note':notes})
                 for r in checks:
                     if r['Esito']=='NO': action('Checklist mezzi',company,code+' · '+r['Controllo'])
     records('vehicles')
     if d['vehicles']:
         r=st.selectbox('Scheda da scaricare',d['vehicles'],format_func=lambda x:x['Codice']+' · '+str(x['Data']))
-        download_check('Guida ispezione veicolo',r,r['Controlli'],['OK','NO','NA'],'vehicle_sheet')
+        st.download_button('⬇ Scarica scheda mezzo strutturata',vehicle_export(r),'scheda_mezzo.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        with st.expander('Formato precedente'):
+            download_check('Guida ispezione veicolo',r,r['Controlli'],['OK','NO','NA'],'vehicle_sheet')
 elif page=='Pre-Job Check':
     st.caption('Modulo distinto dal sinottico. Compilare con i controlli approvati; le firme restano da acquisire.')
     with st.form(site+'::prejob'):
@@ -461,17 +584,43 @@ elif page=='Pre-Job Check':
     if d['prejob']:
         r=st.selectbox('Pre-Job da scaricare',d['prejob'],format_func=lambda x:x['Attività']+' · '+str(x['Data'])); download_check('PRE-JOB CHECK',r,r['Controlli'],['SI','NO','NA'],'prejob_sheet')
 elif page=='Sopralluoghi HSE':
-    company=company_input(); category=st.selectbox('Lavorazione',list(QUESTIONS)+['Altro']);area=st.text_input('Area');day=st.date_input('Data sopralluogo')
-    st.caption('Checklist dimostrativa, non sostitutiva delle verifiche previste.')
-    with st.form(site+'::inspection'):
-        checks={q:st.radio(q,['Non verificato','Conforme','Non conforme','N/A'],horizontal=True,key='hquestion_'+q) for q in GENERAL+QUESTIONS.get(category,[])};notes=st.text_area('Note / evidenze')
-        if st.form_submit_button('Registra sopralluogo'):
-            if not company or not area.strip() or 'Non verificato' in checks.values():st.error('Compilare area e tutte le verifiche.')
-            else:
-                add('inspections',{'Impresa':company,'Attività':category,'Area':area,'Data':day,**checks,'Note':notes})
-                for q,v in checks.items():
-                    if v=='Non conforme':action('Sopralluogo HSE',company,area+' · '+q)
+    st.subheader('🔍 Sopralluogo operativo')
+    st.caption('Seleziona tutte le attività osservate: il questionario si adatta alle lavorazioni. Verificare sempre PSC, POS e procedure applicabili; il questionario è una base da validare.')
+    company=company_input(); a,b,c=st.columns(3);area=a.text_input('Area');day=b.date_input('Data sopralluogo');inspector=c.text_input('Verificatore')
+    categories=st.multiselect('1 · Tipologie di attività',list(QUESTIONS),key='hquestion_categories')
+    custom=st.text_area('Descrizione altre attività / controlli aggiuntivi (una domanda per riga)',key='hquestion_custom') if 'Altro' in categories else ''
+    pos=st.text_input('Riferimento POS / procedura')
+    if categories:
+        st.markdown('### 2 · Lista di riscontro')
+        with st.form(site+'::inspection_dynamic'):
+            checks=[]
+            groups=[('Verifiche generali',GENERAL)]+[(g,QUESTIONS[g]) for g in categories if g!='Altro']
+            if 'Altro' in categories: groups.append(('Altro',[q.strip() for q in custom.splitlines() if q.strip()]))
+            for group,questions in groups:
+                st.markdown('**'+group+'**')
+                for i,q in enumerate(questions):
+                    k='hquestion_'+site+'_'+group+'_'+str(i)+'_'+q
+                    st.markdown(q)
+                    a,b=st.columns([2,3]);v=a.radio('Esito',['Non verificato','Conforme','Non conforme','N/A'],horizontal=True,key=k,label_visibility='collapsed');n=b.text_input('Note / evidenza / azione proposta',key=k+'_note')
+                    checks.append({'Sezione':group,'Controllo':q,'Esito':v,'Note':n,'Azione ID':''})
+            notes=st.text_area('Note generali');owner=st.text_input('Responsabile azioni (se non definito: da assegnare)');due=st.date_input('Scadenza azioni',TODAY+timedelta(days=7))
+            if st.form_submit_button('💾 Salva sopralluogo e genera azioni',type='primary'):
+                if not company or not area.strip() or not inspector.strip() or ('Altro' in categories and not custom.strip()) or any(c['Esito']=='Non verificato' for c in checks): st.error('Completare impresa, area, verificatore, eventuali altri controlli e tutti gli esiti.')
+                elif any(c['Esito']=='Non conforme' and not c['Note'].strip() for c in checks): st.error('Descrivere l’evidenza per ogni non conformità.')
+                else:
+                    sid=uuid4().hex[:10]; linked=[]
+                    for c in checks:
+                        if c['Esito']=='Non conforme':
+                            aid=uuid4().hex[:10];c['Azione ID']=aid
+                            linked.append({'ID':aid,'Fonte':'Sopralluogo HSE','Sopralluogo ID':sid,'Impresa':company,'Area':area,'Descrizione':area+' · '+c['Sezione']+' · '+c['Controllo']+' · '+c['Note'],'Responsabile':owner.strip() or 'Da assegnare','Scadenza':due,'Stato':'Aperta'})
+                    d['inspections'].append({'ID':sid,'Impresa':company,'Attività':' / '.join(categories),'Area':area,'Data':day,'Verificatore':inspector,'Riferimento POS':pos,'Controlli':checks,'Note':notes});d['actions'].extend(linked)
+                    persist();st.success(f'Sopralluogo salvato. Azioni generate: {len(linked)}.')
+    else: st.info('Seleziona almeno una tipologia di attività per generare le domande.')
+    st.markdown('### 3 · Archivio e download')
     records('inspections')
+    if d['inspections']:
+        r=st.selectbox('Sopralluogo da scaricare',list(reversed(d['inspections'])),format_func=lambda x:str(x.get('Data',''))+' · '+str(x.get('Area',''))+' · '+str(x.get('Impresa',''))+' · '+str(x.get('ID','')))
+        st.download_button('⬇ Scarica sopralluogo completo e azioni collegate',inspection_export(r,d['actions']),'sopralluogo_'+str(r.get('ID','storico'))+'.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 elif page=='Gestionale CSE':
     with st.form(site+'::cse'):
         kind=st.selectbox('Tipologia',['Verbale coordinamento','Verbale sopralluogo']);number=st.text_input('Numero verbale');day=st.date_input('Data');company=company_input();summary=st.text_area('Contenuto');url=st.text_input('Link documento SharePoint');prescription=st.text_area('Prescrizione da tracciare (facoltativa)')
