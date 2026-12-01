@@ -23,7 +23,7 @@ st.markdown('''<style>
 .stApp {background:#f2f6fa;color:#142d46} [data-testid="stSidebar"] {background:#102c43} [data-testid="stSidebar"] label,[data-testid="stSidebar"] p,[data-testid="stSidebar"] h2 {color:white!important} [data-testid="stMetric"] {background:white;border:1px solid #dce5ee;border-radius:12px;padding:18px} h1,h2,h3 {letter-spacing:-.025em} [data-testid="stSidebar"] [role="radiogroup"] {gap:7px} [data-testid="stSidebar"] [role="radiogroup"] label {padding:5px 7px;border-radius:8px} [data-testid="stSidebar"] [role="radiogroup"] label:hover {background:#254b66} .stDownloadButton button {border-radius:8px;border-color:#8aa8b7}  .block-container {max-width:1450px;padding-top:2rem} div[data-testid="stVerticalBlockBorderWrapper"] {background:white;border-radius:12px} </style>''',unsafe_allow_html=True)
 
 SITES={'Serracapriola Wind':'Wind'}
-PAGES=['Home','Archivio documentale','Sinottici','Checklist mezzi','Sopralluoghi HSE','Gestionale CSE','Induction','Pre-Job Check','Action Tracker','Eventi HSE','Toolbox Talk','Dashboard','Amministrazione cantiere','Configurazione']
+PAGES=['Home','Archivio documentale','Sinottici','Checklist mezzi','Sopralluoghi HSE','Gestionale CSE','Induction','Pre-Job Check','Action Tracker','Eventi HSE','Toolbox Talk','Dashboard','Amministrazione cantiere','Configurazione','Layout attività in corso']
 COLS=['Impresa','Attività','Area','Inizio','Fine','Lavoratori','Mezzi','POS']
 PLAN_EXTRA=['PSC','Attrezzature','PtW','Pre Job Check','Preposti','Alto rischio','Prescrizioni CSE']
 PLAN_DAYS=['Lun','Mar','Mer','Gio','Ven','Sab','Dom']
@@ -284,7 +284,7 @@ def init():
             st.session_state.pop('sites',None);st.session_state.schema_version=0;st.rerun()
         st.stop()
 
-ICONS=dict(zip(PAGES,['🏠','📁','📅','🚜','🔍','📋','👥','☑️','🎯','⚠️','💬','📊','🏗️','⚙️']))
+ICONS=dict(zip(PAGES,['🏠','📁','📅','🚜','🔍','📋','👥','☑️','🎯','⚠️','💬','📊','🏗️','⚙️','📍']))
 init()
 def switch_site():
     # Reset explicit form widgets to avoid carrying input across sites.
@@ -308,7 +308,7 @@ with st.sidebar:
                 else:
                     st.session_state.sites[name]=new_site(tech);persist();switch_site();st.session_state.hcm_pending_site=name;st.rerun()
     page=st.radio('Navigazione',PAGES,label_visibility='collapsed',format_func=lambda p: ICONS.get(p,'')+'  '+p)
-    st.caption('v0.9 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
+    st.caption('v0.10 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
     if PASSWORD and st.button('Esci'):
         st.session_state.clear();st.rerun()
 d=st.session_state.sites[site]
@@ -582,6 +582,152 @@ def metrics():
     cols=st.columns(4)
     for c,(k,v) in zip(cols,[('Attività pianificate',len(d['planning'])),('Induction registrate',len(d['induction'])),('Controlli mezzi',len(d['vehicles'])),('Azioni aperte',sum(a['Stato']!='Chiusa' for a in d['actions']))]): c.metric(k,v)
 
+def layout_key(value):
+    s=re.sub(r'[^A-Z0-9]+','',str(value).upper()).replace('WGT','WTG')
+    m=re.fullmatch(r'(WTG|IR|SP)0*(\d+)',s)
+    return m[1]+str(int(m[2])).zfill(2) if m else s
+
+def parse_layout(raw, filename):
+    import zipfile, xml.etree.ElementTree as ET, math
+    if len(raw)>8_000_000: raise ValueError('File troppo grande (max 8 MB).')
+    if filename.lower().endswith('.kmz'):
+        with zipfile.ZipFile(BytesIO(raw)) as z:
+            entries=[i for i in z.infolist() if i.filename.lower().endswith('.kml')]
+            if not entries: raise ValueError('KMZ senza KML.')
+            entry=next((i for i in entries if i.filename.lower()=='doc.kml'),entries[0])
+            if entry.file_size>12_000_000: raise ValueError('KML troppo grande.')
+            raw=z.read(entry)
+    if b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper(): raise ValueError('XML non ammesso.')
+    root=ET.fromstring(raw); features=[]; points=[]; ignored=0
+    def coords(el):
+        out=[]
+        for token in (el.findtext('.//{*}coordinates') or '').split():
+            try:
+                x,y=map(float,token.split(',')[:2])
+                if math.isfinite(x) and math.isfinite(y) and -180<=x<=180 and -90<=y<=90:out.append([round(x,7),round(y,7)])
+            except (ValueError,TypeError):continue
+        return out
+    for i,p in enumerate(root.findall('.//{*}Placemark')):
+        name=(p.findtext('{*}name') or '').strip(); meta={x.get('name','').upper():(x.text or '') for x in p.findall('.//{*}SimpleData')}
+        meta.update({x.get('name','').upper():(x.findtext('{*}value') or '') for x in p.findall('.//{*}Data')})
+        desc=meta.get('DESCRIZION') or meta.get('DESCRIPTION') or p.findtext('{*}description') or ''
+        desc=re.sub('<[^>]*>',' ',desc).strip()
+        if 'rifiut' in (name+' '+desc).casefold(): ignored+=1;continue
+        label=desc or name or 'Geometria '+str(i+1)
+        polygons=[coords(x) for x in p.findall('.//{*}Polygon')]; lines=[coords(x) for x in p.findall('.//{*}LineString')]; pts=[coords(x) for x in p.findall('.//{*}Point')]
+        # Never assign a single placemark label to multiple geographic points.
+        match=re.search(r'\b(?:WTG|WGT)\s*[-_]?\s*(\d+)\b',desc or name,re.I)
+        area='WTG'+str(int(match[1])).zfill(2) if match else ''
+        if not area and re.search(r'sottostazione',label,re.I):area='SSE'
+        if not area and re.fullmatch(r'(?:IR|SP)\s*\d+|SITE\s*CAMP',name,re.I):area=layout_key(name)
+        for j,poly in enumerate(polygons):
+            if len(poly)<3:continue
+            features.append({'kind':'polygon','label':label,'coords':poly})
+            if area and ('piazzola aerogeneratore' in desc.casefold() or (len(polygons)==1 and 'assemblaggio' not in desc.casefold())):
+                ring=poly[:-1] if poly[0]==poly[-1] else poly
+                points.append({'id':f'{i}-{j}','name':area,'lon':sum(x[0] for x in ring)/len(ring),'lat':sum(x[1] for x in ring)/len(ring),'source':'Metadati geometria: '+label})
+        for line in lines:
+            if len(line)>1 and 'cavidotto' not in label.casefold():features.append({'kind':'line','label':label,'coords':line})
+        if not polygons and len(pts)==1 and pts[0] and (area or name):
+            x,y=pts[0][0]; points.append({'id':f'{i}-p','name':area or name,'lon':x,'lat':y,'source':'Punto KML: '+label})
+        if len(pts)>1:ignored+=len(pts)
+    if not features and not points:raise ValueError('Nessuna geometria utilizzabile.')
+    if sum(len(f['coords']) for f in features)>100000:raise ValueError('Troppe coordinate nel layout.')
+    return {'filename':filename,'features':features,'points':points,'aliases':{},'ignored':ignored}
+
+def layout_daily(rows,day):
+    result=[]
+    for r in rows:
+        try:
+            if not date.fromisoformat(str(r['Inizio'])[:10])<=day<=date.fromisoformat(str(r['Fine'])[:10]):continue
+        except (ValueError,KeyError):continue
+        specific=r.get('Lavoratori per data',{})
+        value=specific.get(str(day),r.get('Lavoratori',''))
+        if str(day) in specific and str(value).strip() in ('','0','0.0'):continue
+        result.append({**r,'Presenza giorno':value})
+    return result
+
+def layout_match(area,layout):
+    k=layout_key(area); pts=layout['points']; alias=layout.get('aliases',{}).get(k)
+    if alias is not None:return [p for p in pts if p['id']==alias]
+    exact=[p for p in pts if layout_key(p['name'])==k]
+    return exact if len(exact)==1 else []
+
+def render_activity_layout(site,d):
+    import plotly.graph_objects as go
+    from html import escape
+    st.subheader('📍 Layout attività in corso')
+    st.caption('Programmazione giornaliera dai sinottici manuali, Excel e PDF · non rilevamento in tempo reale.')
+    layout=d.get('activity_layout')
+    with st.expander('⚙️ Carica o sostituisci layout KMZ / KML',expanded=not bool(layout)):
+        upload=st.file_uploader('Layout del cantiere',type=['kmz','kml'],key=site+'::layout_upload')
+        if upload:
+            try:
+                preview=parse_layout(upload.getvalue(),upload.name)
+                st.write(f"{len(preview['points'])} punti identificabili · {len(preview['features'])} geometrie · {preview['ignored']} elementi esclusi o ambigui")
+                st.dataframe(pd.DataFrame([{k:p[k] for k in ('name','source')} for p in preview['points']]),hide_index=True)
+                confirm=st.checkbox('Confermo il layout e la sostituzione delle eventuali associazioni precedenti',key=site+'::layout_confirm')
+                if st.button('Salva layout',disabled=not confirm,key=site+'::layout_save'):
+                    d['activity_layout']=preview;persist();st.rerun()
+            except Exception as exc:st.error('Impossibile leggere il layout: '+str(exc))
+    if not layout:st.info('Carica il KMZ del cantiere per attivare la mappa. Le attività saranno comunque consultabili sotto.')
+    layout=layout or {'points':[],'features':[],'aliases':{}}
+    st.caption('Layout: '+layout.get('filename','non configurato'))
+    ref=st.date_input('Settimana di riferimento',TODAY,key=site+'::layout_week'); monday=ref-timedelta(days=ref.weekday())
+    day=st.select_slider('Giorno operativo',options=[monday+timedelta(days=i) for i in range(7)],value=ref,format_func=lambda x:['Lun','Mar','Mer','Gio','Ven','Sab','Dom'][x.weekday()]+' '+x.strftime('%d/%m'),key=site+'::layout_day')
+    companies=sorted({str(r.get('Impresa','')) for r in d['planning']}); chosen=st.multiselect('Filtra imprese',companies,default=companies,key=site+'::layout_company')
+    rows=[r for r in layout_daily(d['planning'],day) if r.get('Impresa') in chosen]
+    grouped={}; unknown=[]; output=[]
+    for r in rows:
+        matches=layout_match(r.get('Area',''),layout)
+        if not matches:unknown.append(r)
+        for p in matches:grouped.setdefault(p['id'],[]).append(r)
+        output.append({**r,'Localizzazione':matches[0]['name'] if matches else 'Identificazione non attendibile'})
+    a,b,c=st.columns(3);a.metric('Attività programmate',len(rows));b.metric('Aree attive localizzate',len(grouped));c.metric('Attività da localizzare',len(unknown))
+    def hover(items):
+        chunks=[]
+        for r in items:
+            val=r.get('Presenza giorno',''); val='Non indicato' if str(val).upper() in ('X','','VEDI GIORNI') else str(val)
+            chunks.append('<br>'.join(escape(str(k))+': '+escape(str(v)) for k,v in [('Area',r.get('Area','')),('Attività',r.get('Attività','')),('Impresa',r.get('Esecutrice PDF') or r.get('Impresa','')),('Lavoratori',val),('Mezzi',r.get('Mezzi','')),('Preposti',r.get('Preposti','')),('POS',r.get('POS',''))]))
+        return '<br>────────<br>'.join(chunks)
+    fig=go.Figure()
+    for f in layout['features']:
+        xy=f['coords']; road='strada' in f['label'].casefold(); fill='#dedbd0' if road else '#b8d5c1'
+        fig.add_trace(go.Scatter(x=[x[0] for x in xy],y=[x[1] for x in xy],mode='lines',line=dict(color='#b3b7a9' if road else '#83a68c',width=1),fill='toself' if f['kind']=='polygon' else None,fillcolor=fill,hoverinfo='skip',showlegend=False))
+    for active in (False,True):
+        pts=[p for p in layout['points'] if (p['id'] in grouped)==active]
+        if pts:fig.add_trace(go.Scatter(x=[p['lon'] for p in pts],y=[p['lat'] for p in pts],mode='markers+text',text=[escape(p['name']) for p in pts],textposition='top center',marker=dict(size=17 if active else 11,color='#008d86' if active else '#94a3a8',line=dict(color='white',width=2)),name='Attività programmata' if active else 'Nessuna attività',hovertext=[hover(grouped[p['id']]) if active else escape(p['name'])+' · Nessuna attività programmata' for p in pts],hovertemplate='%{hovertext}<extra></extra>'))
+    if layout['features'] or layout['points']:
+        import math
+        latitudes=[p['lat'] for p in layout['points']] or [f['coords'][0][1] for f in layout['features']]
+        fig.update_yaxes(scaleanchor='x',scaleratio=1/max(.1,math.cos(math.radians(sum(latitudes)/len(latitudes)))),visible=False)
+        fig.update_xaxes(visible=False)
+        fig.update_layout(height=620,plot_bgcolor='#e5ebdf',paper_bgcolor='white',margin=dict(l=8,r=8,t=12,b=10),legend=dict(orientation='h',y=-.03),dragmode='pan',hoverlabel=dict(bgcolor='#17384b',font_color='white'),uirevision=site)
+        st.plotly_chart(fig,use_container_width=True,config={'scrollZoom':True,'displaylogo':False,'toImageButtonOptions':{'filename':'layout_'+str(day),'format':'png','scale':2}})
+        st.caption('Geometrie KMZ · nord in alto · zoom e download PNG dalla barra del grafico. Nessuna cartografia esterna.')
+    if unknown:
+        with st.container(border=True):
+            st.markdown('### 🟠 ? Identificazione non attendibile')
+            st.caption('Simbolo universale fuori mappa: nessuna coordinata inventata.')
+            for r in unknown:
+                with st.expander(str(r.get('Area',''))+' · '+str(r.get('Attività',''))):
+                    st.write({k:r.get(k,'') for k in ('Impresa','Mezzi','Preposti','POS','Presenza giorno')})
+    if layout['points']:
+        with st.expander('🔗 Associazione manuale area → punto del layout'):
+            area_options=sorted({str(r.get('Area','')) for r in d['planning'] if r.get('Area')})
+            if area_options:
+                area=st.selectbox('Area del sinottico',area_options,key=site+'::layout_alias_area'); options={p['id']:p for p in layout['points']}
+                target=st.selectbox('Punto verificato',list(options),format_func=lambda k:options[k]['name']+' · '+options[k]['source'],key=site+'::layout_alias_point')
+                if st.button('Salva associazione',key=site+'::layout_alias_save'):
+                    layout.setdefault('aliases',{})[layout_key(area)]=target;persist();st.rerun()
+                if layout_key(area) in layout.get('aliases',{}) and st.button('Rimuovi associazione',key=site+'::layout_alias_remove'):
+                    del layout['aliases'][layout_key(area)];persist();st.rerun()
+    st.subheader('Attività del giorno')
+    if output:st.dataframe(pd.DataFrame(output)[['Area','Attività','Impresa','Presenza giorno','Localizzazione']],hide_index=True,use_container_width=True)
+    else:st.info('Nessuna attività programmata per il giorno selezionato.')
+    download('Layout operativo '+str(day),output,'layout_daily',COLS+['Presenza giorno','Localizzazione','Preposti'])
+
+
 if page=='Home':
     metrics()
     a,b=st.columns(2)
@@ -707,6 +853,8 @@ elif page=='Sinottici':
                         daily={k:(int(str(v).strip()) if str(v).strip().isdigit() else str(v).strip().upper()) for k,v in daily.items()}
                         r.update(values);r['Lavoratori per data']={**r.get('Lavoratori per data',{}),**daily};persist();st.rerun()
         else:st.info('Nessuna attività da integrare.')
+elif page=='Layout attività in corso':
+    render_activity_layout(site,d)
 elif page=='Induction':
     st.subheader('Registro induction lavoratori')
     st.caption('Intestazione sessione, elenco partecipanti e spazio firma da compilare sul registro stampato.')
