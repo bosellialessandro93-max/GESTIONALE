@@ -308,7 +308,7 @@ with st.sidebar:
                 else:
                     st.session_state.sites[name]=new_site(tech);persist();switch_site();st.session_state.hcm_pending_site=name;st.rerun()
     page=st.radio('Navigazione',PAGES,label_visibility='collapsed',format_func=lambda p: ICONS.get(p,'')+'  '+p)
-    st.caption('v0.8 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
+    st.caption('v0.9 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
     if PASSWORD and st.button('Esci'):
         st.session_state.clear();st.rerun()
 d=st.session_state.sites[site]
@@ -401,6 +401,81 @@ def weekly_counts(record, monday):
     specific=record.get('Lavoratori per data',{})
     return [specific.get(str(day), record.get('Lavoratori','')) if a<=day<=b else '' for day in (monday+timedelta(days=i) for i in range(7))]
 
+# v0.9: importazione PDF tabellare PAVING, senza servizi esterni.
+PDF_META=['Affidataria PDF','Esecutrice PDF','Interruzione viabilità','Orario notturno','Spazio confinato','Lavori a caldo PDF','Interferenze PDF','Misure coordinamento PDF','Revisione PDF','File PDF','Hash PDF','Periodo PDF','Totali dichiarati PDF']
+
+def pdf_clean(value):
+    return ' '.join(str(value or '').split())
+
+def parse_planning_pdf(content, filename):
+    try:
+        import pdfplumber
+    except ImportError as exc:
+        raise ValueError('Aggiungere pdfplumber al file requirements.txt e riavviare Streamlit.') from exc
+    import hashlib
+    from datetime import datetime
+    if len(content)>15*1024*1024: raise ValueError('PDF superiore a 15 MB.')
+    digest=hashlib.sha256(content).hexdigest(); result=[]
+    with pdfplumber.open(BytesIO(content)) as pdf:
+        if len(pdf.pages)>30: raise ValueError('PDF superiore a 30 pagine.')
+        for page_no, pg in enumerate(pdf.pages,1):
+            for table in pg.extract_tables():
+                head=next((i for i,row in enumerate(table) if row and pdf_clean(row[0]).casefold()=='area di lavoro' and len(row)>=19 and pdf_clean(row[1]).casefold()=='attività'),None)
+                if head is None: continue
+                if len(table)<=head+1: raise ValueError('Intestazione giorni incompleta.')
+                header=table[head]; dates_row=table[head+1]
+                top=' '.join(pdf_clean(v) for row in table[:head] for v in row if v)
+                dates=re.search(r'\bDAL\s+(\d{1,2}/\d{1,2}/\d{4})\s+AL\s+(\d{1,2}/\d{1,2}/\d{4})',top,re.I)
+                if not dates: raise ValueError('Periodo DAL/AL non riconosciuto.')
+                first,last=[datetime.strptime(v,'%d/%m/%Y').date() for v in dates.groups()]
+                if last<first or (last-first).days>7: raise ValueError('Periodo settimanale non valido.')
+                rev=re.search(r'\brev\.?\s*([\w.-]+)',top,re.I); revision=rev.group(1) if rev else ''
+                # Identifica le colonne per intestazione, senza dipendere dalle coordinate della pagina.
+                def col(label):
+                    return next((i for i,v in enumerate(header) if label in pdf_clean(v).casefold()),None)
+                exec_i=col('esecutrice'); aff_i=col('affidataria'); supervisor_i=col('preposto'); note_i=col('misure di coordinamento')
+                if None in (exec_i,aff_i,supervisor_i,note_i): raise ValueError('Colonne impresa/preposto/coordinamento non riconosciute.')
+                daycols=[]
+                for j in range(exec_i+1,supervisor_i):
+                    day=first+timedelta(days=len(daycols))
+                    if j>=len(dates_row) or pdf_clean(dates_row[j])!=str(day.day): raise ValueError('Date giornaliere non coerenti con il periodo.')
+                    daycols.append((j,day))
+                if not daycols: raise ValueError('Nessuna colonna giornaliera.')
+                totals={}
+                for row in table[head+2:]:
+                    if row and 'tot forza lavoro' in pdf_clean(row[0]).casefold():
+                        totals={str(day):pdf_clean(row[j]) for j,day in daycols if j<len(row)};break
+                for row in table[head+2:]:
+                    if not row or 'tot forza lavoro' in pdf_clean(row[0]).casefold() or 'guida alla compilazione' in pdf_clean(row[0]).casefold(): break
+                    if not pdf_clean(row[0]) and not pdf_clean(row[1]): continue
+                    if len(row)<=note_i or not pdf_clean(row[0]) or not pdf_clean(row[1]): raise ValueError('Riga attività incompleta: pagina '+str(page_no))
+                    def val(i): return pdf_clean(row[i]) if i is not None and i<len(row) else ''
+                    daily={}
+                    for j,day in daycols:
+                        mark=val(j).upper()
+                        if not mark or mark=='0': continue
+                        if day>last: raise ValueError('Attività marcata fuori dal periodo dichiarato.')
+                        if mark=='X': daily[str(day)]='X'
+                        elif re.fullmatch(r'\d+',mark): daily[str(day)]=int(mark)
+                        else: raise ValueError('Presenza giornaliera non riconosciuta: '+mark)
+                    if not daily: continue
+                    source=val(exec_i)
+                    if not source: raise ValueError('Impresa esecutrice mancante.')
+                    # Mantiene le discontinuità come segmenti distinti per il calendario e le interferenze.
+                    runs=[]
+                    for day in sorted(daily):
+                        dt=date.fromisoformat(day)
+                        if not runs or dt!=runs[-1][-1]+timedelta(days=1):runs.append([])
+                        runs[-1].append(dt)
+                    for run in runs:
+                        specific={str(dt):daily[str(dt)] for dt in run}
+                        counts=list(specific.values()); uniform=counts[0] if all(v==counts[0] for v in counts) else 'Vedi giorni'
+                        entry=dict(zip(COLS,[source,val(1),val(0),run[0],run[-1],uniform,val(col("mezzi d'opera")),'']))
+                        entry.update({'Preposti':val(supervisor_i),'Alto rischio': 'Lavori a caldo' if val(col('lavori a caldo')).casefold() in ('x','si','sì','yes') else '', 'Lavoratori per data':specific,'Affidataria PDF':val(aff_i),'Esecutrice PDF':source,'Interruzione viabilità':val(col('interruz')),'Orario notturno':val(col('orario')),'Spazio confinato':val(col('spazio')),'Lavori a caldo PDF':val(col('lavori a caldo')),'Interferenze PDF':val(col('immessi o derivanti')),'Misure coordinamento PDF':val(note_i),'Revisione PDF':revision,'File PDF':filename,'Hash PDF':digest,'Periodo PDF':str(first)+' / '+str(last),'Totali dichiarati PDF':totals})
+                        result.append(entry)
+    if not result: raise ValueError('Nessuna attività riconosciuta. Formato PDF non supportato o scansione senza tabella estraibile.')
+    return result
+
 def planning_export(rows,start,end):
     # One landscape A3 sheet per week, based on the supplied 19-column layout.
     from openpyxl import load_workbook
@@ -416,7 +491,7 @@ def planning_export(rows,start,end):
         ws.merge_cells('H3:N3')
         for r in rows:
             if r['Inizio']>=monday+timedelta(days=7) or r['Fine']<monday:continue
-            ws.append([r.get(k,'') for k in ['Attività','Area','Impresa','POS','PSC','Mezzi','Attrezzature']]+weekly_counts(r,monday)+[r.get(k,'') for k in ['PtW','Pre Job Check','Preposti','Alto rischio','Prescrizioni CSE']])
+            ws.append([r.get('Esecutrice PDF',r.get(k,'')) if k=='Impresa' else r.get(k,'') for k in ['Attività','Area','Impresa','POS','PSC','Mezzi','Attrezzature']]+weekly_counts(r,monday)+[r.get(k,'') for k in ['PtW','Pre Job Check','Preposti','Alto rischio','Prescrizioni CSE']])
         for _ in range(max(0,9-(ws.max_row-4))):ws.append(['']*19)
         last=ws.max_row
         border=Border(left=Side(style='thin',color='4B5563'),right=Side(style='thin',color='4B5563'),top=Side(style='thin',color='4B5563'),bottom=Side(style='thin',color='4B5563'))
@@ -428,7 +503,7 @@ def planning_export(rows,start,end):
         ws.row_dimensions[1].height=30;ws.row_dimensions[2].height=23;ws.row_dimensions[3].height=80;ws.row_dimensions[4].height=25
         for i in range(5,last+1):ws.row_dimensions[i].height=40
         ws['A1'].font=Font(bold=True,size=15,color='123D58');ws['A1'].alignment=Alignment(horizontal='center',vertical='center');ws['A2'].font=Font(bold=True,color='123D58')
-        ws.append(['N.B. La programmazione non costituisce autorizzazione operativa. Verificare le prescrizioni contrattuali e ottenere le autorizzazioni richieste prima dell’avvio o di ogni variazione.']);ws.merge_cells(start_row=last+1,start_column=1,end_row=last+1,end_column=19);ws.cell(last+1,1).alignment=Alignment(wrap_text=True,vertical='center');ws.row_dimensions[last+1].height=36
+        ws.append(['N.B. X = attività prevista, numero lavoratori non dichiarato. La programmazione non costituisce autorizzazione operativa. Verificare le prescrizioni contrattuali e ottenere le autorizzazioni richieste prima dell’avvio o di ogni variazione.']);ws.merge_cells(start_row=last+1,start_column=1,end_row=last+1,end_column=19);ws.cell(last+1,1).alignment=Alignment(wrap_text=True,vertical='center');ws.row_dimensions[last+1].height=36
         ws.freeze_panes='H5';ws.sheet_view.showGridLines=False;ws.sheet_properties.pageSetUpPr.fitToPage=True;ws.page_setup.orientation='landscape';ws.page_setup.paperSize=ws.PAPERSIZE_A3;ws.page_setup.fitToWidth=1;ws.page_setup.fitToHeight=0;ws.print_title_rows='1:4';ws.print_area=f'A1:S{last+1}';safe_cells(ws)
         monday+=timedelta(days=7)
     return sheet_bytes(wb)
@@ -533,6 +608,7 @@ elif page=='Sinottici':
     if d['planning']:
         df=pd.DataFrame(d['planning']); df['Inizio']=pd.to_datetime(df['Inizio']); df['Fine']=pd.to_datetime(df['Fine']); df=df[(df.Impresa.isin(companies or list(df.Impresa.unique())))&(df.Inizio<pd.Timestamp(end))&(df.Fine>=pd.Timestamp(start))].copy()
         if not df.empty:
+            df['Lavoratori']=df['Lavoratori'].astype(str)
             df['Fine grafico']=df.Fine+pd.Timedelta(days=1); df['Riga']=df.Area+' · '+df.Attività
             fig=px.timeline(df,x_start='Inizio',x_end='Fine grafico',y='Riga',color='Impresa',custom_data=['Attività','Area','Impresa','Lavoratori','Mezzi','POS','Inizio','Fine'],color_discrete_sequence=['#1666ad','#008c83','#8a6bc0','#d79a29'])
             fig.update_traces(hovertemplate='<b>%{customdata[0]}</b><br>Area: %{customdata[1]}<br>Impresa: %{customdata[2]}<br>Lavoratori: %{customdata[3]}<br>Mezzi: %{customdata[4]}<br>POS: %{customdata[5]}<br>Dal %{customdata[6]|%d/%m} al %{customdata[7]|%d/%m}<extra></extra>')
@@ -540,11 +616,11 @@ elif page=='Sinottici':
             for i,a in enumerate(df.to_dict('records')):
                 for b in df.iloc[i+1:].to_dict('records'):
                     if a['Area']==b['Area'] and a['Impresa']!=b['Impresa'] and max(a['Inizio'],b['Inizio'])<=min(a['Fine'],b['Fine']): st.warning(f"Potenziale sovrapposizione: {a['Area']} · {a['Impresa']} / {b['Impresa']}")
-            st.dataframe(df[[c for c in COLS+PLAN_EXTRA if c in df.columns]],hide_index=True,use_container_width=True)
+            st.dataframe(df[[c for c in COLS+PLAN_EXTRA+['Lavoratori per data','Esecutrice PDF','Misure coordinamento PDF'] if c in df.columns]].assign(Lavoratori=lambda x:x['Lavoratori'].astype(str)),hide_index=True,use_container_width=True)
         else: st.info('Nessuna attività nel periodo selezionato.')
     selected_rows=[r for r in d['planning'] if (not companies or r['Impresa'] in companies) and r['Inizio']<end and r['Fine']>=start]
     st.download_button('⬇ Scarica sinottico settimanale · formato A3',planning_export(selected_rows,start,end),'sinottico_periodo.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    download('Registro completo sinottici',d['planning'],'planning',COLS+PLAN_EXTRA+['Lavoratori per data'])
+    download('Registro completo sinottici',d['planning'],'planning',COLS+PLAN_EXTRA+['Lavoratori per data']+PDF_META)
     with st.expander('Aggiungi attività'):
         with st.form(site+'::planning'):
             company=company_input(); activity=st.text_input('Attività'); area=st.text_input('Area'); begin=st.date_input('Inizio',ref); finish=st.date_input('Fine',ref); workers=st.number_input('Numero lavoratori',min_value=0,step=1); machines=st.text_input('Mezzi'); pos=st.text_input('Riferimento POS')
@@ -555,6 +631,36 @@ elif page=='Sinottici':
             if st.form_submit_button('Salva attività'):
                 if not company or not activity.strip() or not area.strip() or finish<begin: st.error('Compilare attività e area; verificare le date.')
                 else: d['planning'].append({**dict(zip(COLS,[company,activity.strip(),area.strip(),begin,finish,workers,machines,pos])),**dict(zip(PLAN_EXTRA,[psc,equipment,ptw,pre,supervisors,', '.join(high),prescriptions]))}); persist(); st.rerun()
+    with st.expander('📄 Importa sinottico PDF · compilazione automatica',expanded=False):
+        st.caption('Formato tabellare di coordinamento PAVING. X = attività prevista senza numero di lavoratori. I campi assenti non sono inventati.')
+        pdf_upload=st.file_uploader('Carica il sinottico PDF',type=['pdf'],key=site+'::pdfupload')
+        if pdf_upload:
+            try:
+                pdf_rows=parse_planning_pdf(pdf_upload.getvalue(),pdf_upload.name)
+            except Exception as exc:
+                st.error('PDF non importabile: '+str(exc));pdf_rows=[]
+            if pdf_rows:
+                digest=pdf_rows[0]['Hash PDF']
+                if any(r.get('Hash PDF')==digest for r in d['planning']):
+                    st.info('Questo PDF è già presente nel cantiere. Nessuna duplicazione effettuata.')
+                else:
+                    st.success(f'{len(pdf_rows)} attività/segmenti riconosciuti. Revisione: {pdf_rows[0]["Revisione PDF"] or "non indicata"}.')
+                    preview=pd.DataFrame(pdf_rows)[['Area','Attività','Affidataria PDF','Esecutrice PDF','Inizio','Fine','Lavoratori per data','Mezzi','Preposti','Misure coordinamento PDF']]
+                    st.dataframe(preview,hide_index=True,use_container_width=True)
+                    if pdf_rows[0]['Totali dichiarati PDF']:
+                        st.caption('Totali complessivi dichiarati nel documento (non attribuiti alle singole attività): '+str(pdf_rows[0]['Totali dichiarati PDF']))
+                    st.markdown('**Associa le imprese del PDF alle anagrafiche del cantiere**')
+                    st.caption('Per righe con più esecutrici, scegli l’impresa di riferimento per i filtri. Tutte le esecutrici originali restano nel registro e nel download A3; la riga non viene duplicata.')
+                    mapping={}; labels=list(dict.fromkeys(r['Esecutrice PDF'] for r in pdf_rows))
+                    for j,label in enumerate(labels):
+                        options=['— Seleziona —']+d['companies']; matching=next((c for c in d['companies'] if company_key(c)==company_key(label)),None)
+                        mapping[label]=st.selectbox(label,options,index=options.index(matching) if matching else 0,key=site+'::pdfmap'+digest+str(j))
+                    confirmed=st.checkbox('Ho verificato periodo, attività, presenze e associazioni imprese.',key=site+'::pdfconfirm'+digest)
+                    if st.button('Importa e salva nel sinottico',type='primary',disabled=not confirmed or any(v=='— Seleziona —' for v in mapping.values()),key=site+'::pdfsave'+digest):
+                        if any(r.get('Hash PDF')==digest for r in d['planning']): st.warning('PDF già importato.')
+                        else:
+                            d['planning'].extend([{**r,'Impresa':mapping[r['Esecutrice PDF']]} for r in pdf_rows]);persist();st.rerun()
+                    st.caption('Se manca un’impresa, aggiungila in Amministrazione cantiere e torna qui. Una nuova revisione del PDF viene importata come nuovo documento: verificare eventuali sovrapposizioni prima della conferma.')
     with st.expander('Importa sinottico Excel'):
         buffer=BytesIO();pd.DataFrame(columns=PLAN_IMPORT).to_excel(buffer,index=False);st.download_button('Scarica modello Excel',buffer.getvalue(),'modello_sinottico.xlsx')
         upload=st.file_uploader('File Excel conforme al modello',type=['xlsx'])
@@ -592,10 +698,14 @@ elif page=='Sinottici':
                 for j,col in enumerate(cols):
                     day=monday+timedelta(days=j)
                     if r['Inizio']<=day<=r['Fine']:
-                        daily[str(day)]=col.number_input(PLAN_DAYS[j]+' '+day.strftime('%d/%m'),min_value=0,value=int(r.get('Lavoratori per data',{}).get(str(day),r['Lavoratori'])),step=1)
+                        previous=r.get('Lavoratori per data',{}).get(str(day),r['Lavoratori'])
+                        daily[str(day)]=col.text_input(PLAN_DAYS[j]+' '+day.strftime('%d/%m'),value=str(previous),help='Numero intero, X se presenza senza numero, oppure vuoto.')
                     else:col.caption(PLAN_DAYS[j]+' — fuori periodo')
                 if st.form_submit_button('Salva dettaglio attività'):
-                    r.update(values);r['Lavoratori per data']={**r.get('Lavoratori per data',{}),**daily};persist();st.rerun()
+                    if any(not (str(v).strip().upper() in ('','X') or re.fullmatch(r'\d+',str(v).strip())) for v in daily.values()): st.error('Indicare un numero intero non negativo, X o lasciare vuoto.')
+                    else:
+                        daily={k:(int(str(v).strip()) if str(v).strip().isdigit() else str(v).strip().upper()) for k,v in daily.items()}
+                        r.update(values);r['Lavoratori per data']={**r.get('Lavoratori per data',{}),**daily};persist();st.rerun()
         else:st.info('Nessuna attività da integrare.')
 elif page=='Induction':
     st.subheader('Registro induction lavoratori')
