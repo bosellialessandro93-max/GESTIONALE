@@ -308,7 +308,7 @@ with st.sidebar:
                 else:
                     st.session_state.sites[name]=new_site(tech);persist();switch_site();st.session_state.hcm_pending_site=name;st.rerun()
     page=st.radio('Navigazione',PAGES,label_visibility='collapsed',format_func=lambda p: ICONS.get(p,'')+'  '+p)
-    st.caption('v0.10 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
+    st.caption('v0.11 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
     if PASSWORD and st.button('Esci'):
         st.session_state.clear();st.rerun()
 d=st.session_state.sites[site]
@@ -728,6 +728,116 @@ def render_activity_layout(site,d):
     download('Layout operativo '+str(day),output,'layout_daily',COLS+['Presenza giorno','Localizzazione','Preposti'])
 
 
+# v0.11 — read-only summaries; all original registers and persistence remain unchanged.
+def overview_date(value):
+    try: return date.fromisoformat(str(value)[:10])
+    except (ValueError,TypeError): return None
+
+
+def overview_counts(values):
+    from collections import Counter
+    return dict(Counter(str(v).strip() or 'Non indicato' for v in values))
+
+
+def overview_people(rows):
+    return len({(company_key(r.get('Appaltatore','')), str(r.get('ID lavoratore','')).strip().casefold()) for r in rows if str(r.get('ID lavoratore','')).strip()})
+
+
+def overview_series(rows, field, monthly=False):
+    counts={}
+    for r in rows:
+        day=overview_date(r.get(field))
+        if day is not None:
+            label=day.strftime('%Y-%m' if monthly else '%Y-%m-%d')
+            counts[label]=counts.get(label,0)+1
+    return dict(sorted(counts.items()))
+
+
+def overview_data(page, item, today, monthly=False):
+    # No record is edited here. Each panel reports what is actually recorded.
+    reg={'Induction':'induction','Checklist mezzi':'vehicles','Sopralluoghi HSE':'inspections','Gestionale CSE':'cse','Pre-Job Check':'prejob','Action Tracker':'actions','Eventi HSE':'events','Toolbox Talk':'toolbox'}
+    rows=item.get(reg.get(page,''),[])
+    charts=[]; note=''; kpis=[]
+    def chart(title,values,axis='Registrazioni'):
+        charts.append((title,values,axis))
+    def k(label,value): kpis.append((label,value))
+    if page=='Induction':
+        k('Partecipazioni totali',len(rows)); k('Persone distinte',overview_people(rows)); k('Sessioni',len({r.get('Sessione') for r in rows if r.get('Sessione')})); k('Appaltatori coinvolti',len({company_key(r.get('Appaltatore')) for r in rows if r.get('Appaltatore')}))
+        series=overview_series(rows,'Data',monthly); series['TOTALE REGISTRO']=len(rows)
+        chart('Persone sottoposte a induction per '+('mese' if monthly else 'giorno'),series,'Partecipazioni'); chart('Partecipazioni per appaltatore',overview_counts(r.get('Appaltatore','') for r in rows),'Partecipazioni')
+        note='Il totale somma tutte le partecipazioni registrate, anche ripetute. Le persone distinte sono identificate dalla coppia appaltatore + ID lavoratore. Le date non valide non entrano nel dettaglio temporale.'
+    elif page in ('Sinottici','Layout attività in corso'):
+        planning=item['planning']; daily=layout_daily(planning,today); areas={str(r.get('Area','')) for r in daily if r.get('Area')}; layout=item.get('activity_layout') or {'points':[],'aliases':{}}
+        k('Attività in archivio',len(planning)); k('Programmate oggi',len(daily)); k('Aree attive oggi',len(areas))
+        if page=='Layout attività in corso': k('Da localizzare oggi',sum(not layout_match(r.get('Area',''),layout) for r in daily))
+        else: k('Imprese in programmazione',len({r.get('Impresa') for r in planning if r.get('Impresa')}))
+        monday=today-timedelta(days=today.weekday()); days=[monday+timedelta(days=i) for i in range(7)]
+        chart('Attività programmate · settimana corrente',{day.strftime('%d/%m'):len(layout_daily(planning,day)) for day in days},'Attività')
+        if page=='Layout attività in corso': chart('Localizzazione attività di oggi',{'Localizzate':sum(bool(layout_match(r.get('Area',''),layout)) for r in daily),'Da localizzare':sum(not layout_match(r.get('Area',''),layout) for r in daily)},'Attività')
+        else: chart('Attività in archivio per impresa',overview_counts(r.get('Impresa','') for r in planning),'Attività')
+        note='Riepilogo della settimana corrente e dello storico del cantiere; i filtri del sinottico o della mappa restano indipendenti. Le X del PDF indicano attività previste, non quantità di lavoratori.'
+    elif page in ('Checklist mezzi','Sopralluoghi HSE','Pre-Job Check'):
+        checks=[c for r in rows for c in (inspection_rows(r) if page=='Sopralluoghi HSE' else r.get('Controlli',[]))]
+        negative={'NO','NON CONFORME'}
+        nc=sum(str(c.get('Esito','')).upper() in negative for c in checks)
+        k('Schede registrate',len(rows)); k('Controlli registrati',len(checks)); k('Risposte negative',nc)
+        if page=='Checklist mezzi': k('Mezzi distinti',len({(company_key(r.get('Impresa','')),str(r.get('Codice','')).strip().casefold()) for r in rows if r.get('Codice')}))
+        elif page=='Sopralluoghi HSE': k('Azioni HSE aperte',sum(r.get('Fonte')=='Sopralluogo HSE' and r.get('Stato')!='Chiusa' for r in item['actions']))
+        else: k('Pre-Job negativi',sum(r.get('Esito dichiarato')=='Negativo' for r in rows))
+        chart('Schede per '+('mese' if monthly else 'giorno'),overview_series(rows,'Data',monthly),'Schede'); chart('Distribuzione risposte registrate',overview_counts(c.get('Esito','') for c in checks),'Controlli')
+        note='Gli esiti rappresentano le verifiche registrate, non un giudizio di autorizzazione o un indice di rischio.'
+    elif page=='Action Tracker':
+        opened=[r for r in rows if r.get('Stato')!='Chiusa']; overdue=[r for r in opened if overview_date(r.get('Scadenza')) and overview_date(r.get('Scadenza'))<today]
+        k('Azioni totali',len(rows));k('Non chiuse',len(opened));k('Chiuse',len(rows)-len(opened));k('Scadute non chiuse',len(overdue))
+        chart('Azioni per stato',overview_counts(r.get('Stato','') for r in rows),'Azioni');chart('Scadenze azioni non chiuse',overview_series(opened,'Scadenza',monthly),'Azioni')
+    elif page in ('Gestionale CSE','Eventi HSE','Toolbox Talk'):
+        k('Registrazioni totali',len(rows));k('Imprese coinvolte',len({company_key(r.get('Impresa')) for r in rows if r.get('Impresa')}))
+        kinds={'Gestionale CSE':['Verbale coordinamento','Verbale sopralluogo'],'Eventi HSE':['Infortunio','Near miss'],'Toolbox Talk':['Toolbox Talk','Sensibilizzazione']}[page]
+        for kind in kinds:k(kind,sum(r.get('Tipo')==kind for r in rows))
+        chart('Registrazioni per '+('mese' if monthly else 'giorno'),overview_series(rows,'Data',monthly));chart('Registrazioni per tipologia',overview_counts(r.get('Tipo','') for r in rows))
+        if page=='Toolbox Talk':note='Il registro attuale non contiene il numero dei partecipanti: il grafico conta gli incontri, non le persone.'
+    elif page in ('Archivio documentale','Amministrazione cantiere','Configurazione'):
+        expected=list(dict.fromkeys(['SharePoint','PSC','PEE','Sinottici','Verbali CSE','Checklist','Induction','Eventi HSE']+['POS · '+c for c in item['companies']]+list(item['links'])))
+        linked=sum(str(item['links'].get(label,'')).startswith('https://') for label in expected)
+        k('Imprese censite',len(item['companies']));k('Referenti compilati',sum(bool(str(v).strip()) for v in item['contacts'].values()));k('Link configurati',linked);k('Link da configurare',len(expected)-linked)
+        chart('Copertura collegamenti',{'Configurati':linked,'Da configurare':len(expected)-linked},'Collegamenti');chart('Copertura anagrafica',{'Referenti compilati':sum(bool(str(v).strip()) for v in item['contacts'].values()),'Referenti mancanti':sum(not str(v).strip() for v in item['contacts'].values())},'Referenti')
+        note='La presenza di un link non certifica la validità, la revisione o l’accessibilità del documento.'
+    else:
+        labels={'planning':'Attività pianificate','induction':'Partecipazioni induction','vehicles':'Checklist mezzi','inspections':'Sopralluoghi HSE','cse':'Verbali CSE','actions':'Azioni','events':'Eventi HSE','toolbox':'Toolbox Talk','prejob':'Pre-Job Check'}
+        k('Imprese',len(item['companies']));k('Attività pianificate',len(item['planning']));k('Persone distinte in induction',overview_people(item['induction']));k('Azioni non chiuse',sum(r.get('Stato')!='Chiusa' for r in item['actions']))
+        chart('Volume registri del cantiere',{label:len(item[key]) for key,label in labels.items()});chart('Azioni per stato',overview_counts(r.get('Stato','') for r in item['actions']),'Azioni')
+    return kpis,charts,note
+
+
+def render_section_overview(page, item, site):
+    import plotly.graph_objects as go
+    from html import escape
+    with st.container(border=True):
+        st.subheader('📊 Riepilogo · '+page)
+        st.caption('Dati del cantiere selezionato · aggiornamento automatico dopo il salvataggio')
+        dated=page in ('Induction','Checklist mezzi','Sopralluoghi HSE','Pre-Job Check','Gestionale CSE','Action Tracker','Eventi HSE','Toolbox Talk')
+        monthly=st.radio('Raggruppamento temporale',['Giorni','Mesi'],horizontal=True,key=site+'::overview::'+page)=='Mesi' if dated else False
+        kpis,charts,note=overview_data(page,item,TODAY,monthly)
+        for col,(label,value) in zip(st.columns(len(kpis)),kpis):col.metric(label,value)
+        cols=st.columns(2)
+        for i,(title,values,axis) in enumerate(charts):
+            with cols[i%2]:
+                st.markdown('**'+title+'**')
+                if not values or not any(values.values()): st.caption('Nessuna registrazione da visualizzare.')
+                else:
+                    labels=list(values); nums=list(values.values()); total='TOTALE REGISTRO'
+                    fig=go.Figure(go.Bar(x=nums,y=[escape(str(x)) for x in labels],orientation='h',marker_color=['#0f3f5b' if x==total else '#148b88' for x in labels],text=nums,textposition='auto',hovertemplate='%{y}<br>%{x}<extra></extra>'))
+                    fig.update_yaxes(autorange='reversed',type='category',title=None,automargin=True)
+                    fig.update_xaxes(title=axis,dtick=1 if max(nums)<=10 else None,rangemode='tozero',gridcolor='#e5edf2')
+                    fig.update_layout(height=max(250,min(1100,34*len(labels)+100)),paper_bgcolor='white',plot_bgcolor='white',margin=dict(l=8,r=14,t=8,b=35),font=dict(color='#142d46',size=12),showlegend=False)
+                    st.plotly_chart(fig,use_container_width=True,key=site+'::overview_plot::'+page+str(i),config={'displaylogo':False,'toImageButtonOptions':{'filename':'riepilogo_'+str(i),'format':'png','scale':2}})
+        if note:st.caption(note)
+        summary=[{'Indicatore':label,'Valore':value} for label,value in kpis]
+        for title,values,axis in charts:summary.extend({'Indicatore':title+' · '+str(label),'Valore':value} for label,value in values.items())
+        download('Riepilogo '+page,summary,'overview_'+str(PAGES.index(page)),['Indicatore','Valore'])
+
+overview_slot = st.empty()
+
 if page=='Home':
     metrics()
     a,b=st.columns(2)
@@ -1090,3 +1200,7 @@ insert into public.hcm_archive (id) values (1) on conflict do nothing;""",langua
 # Save all changed registers and linked actions together in one transaction.
 if encode(st.session_state.sites)!=st.session_state.hcm_saved:
     persist()
+
+# Populate the top placeholder after forms and persistence, so newly saved data are visible immediately.
+with overview_slot.container():
+    render_section_overview(page,d,site)
