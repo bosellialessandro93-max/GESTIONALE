@@ -310,7 +310,7 @@ with st.sidebar:
                 else:
                     st.session_state.sites[name]=new_site(tech);persist();switch_site();st.session_state.hcm_pending_site=name;st.rerun()
     page=st.radio('Navigazione',PAGES,label_visibility='collapsed',format_func=lambda p: ICONS.get(p,'')+'  '+p)
-    st.caption('v0.12 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
+    st.caption('v0.12.1 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
     if PASSWORD and st.button('Esci'):
         st.session_state.clear();st.rerun()
 d=st.session_state.sites[site]
@@ -574,6 +574,20 @@ def add(key,values):
 
 def action(source,company,description):
     d['actions'].append({'ID':uuid4().hex[:10],'Fonte':source,'Impresa':company,'Descrizione':description,'Scadenza':TODAY+timedelta(days=7),'Stato':'Aperta'})
+
+def update_action_record(item, action_id, status, evidence, owner):
+    """Update the canonical archive record, preserving all source/import fields."""
+    if status not in ('Aperta','In corso','Chiusa'):
+        raise ValueError('Stato azione non valido.')
+    evidence=str(evidence or '').strip()
+    owner=str(owner or '').strip()
+    if status=='Chiusa' and not evidence:
+        raise ValueError('Inserire evidenza di chiusura.')
+    matches=[r for r in item['actions'] if str(r.get('ID'))==str(action_id)]
+    if len(matches)!=1:
+        raise ValueError('Azione non trovata o identificativo non univoco. Nessuna modifica effettuata.')
+    matches[0].update({'Stato':status,'Evidenza':evidence,'Responsabile':owner})
+    return matches[0]
 
 def link(label):
     url=d['links'].get(label,'')
@@ -1666,10 +1680,34 @@ elif page=='Action Tracker':
             if not company or not description.strip() or not owner.strip():st.error('Inserire azione e responsabile.')
             else:add('actions',{'Fonte':'Manuale','Impresa':company,'Descrizione':description,'Responsabile':owner,'Scadenza':due,'Stato':'Aperta'})
     if d['actions']:
-        selected=st.selectbox('Azione da aggiornare',d['actions'],format_func=lambda x:x['ID']+' · '+x['Descrizione']);status=st.selectbox('Nuovo stato',['Aperta','In corso','Chiusa']);evidence=st.text_input('Evidenza / nota di aggiornamento');owner=st.text_input('Responsabile',selected.get('Responsabile',''))
-        if st.button('Aggiorna azione'):
-            if status=='Chiusa' and not evidence.strip():st.error('Inserire evidenza di chiusura.')
-            else:selected.update({'Stato':status,'Evidenza':evidence,'Responsabile':owner});st.success('Aggiornata.')
+        st.subheader('Aggiornamento azioni esistenti')
+        # Select immutable IDs, never mutable dictionaries retained by a widget.
+        action_ids=list(dict.fromkeys(str(r['ID']) for r in d['actions']))
+        action_labels={str(r['ID']):f"{r['ID']} · {r.get('Stato','')} · {r.get('Impresa','')} · {r.get('Descrizione','')}" for r in d['actions']}
+        selected_id=st.selectbox('Azione da aggiornare',action_ids,format_func=lambda aid:action_labels[aid],key=site+'::action_selected_id')
+        matches=[r for r in d['actions'] if str(r['ID'])==selected_id]
+        if len(matches)!=1:
+            st.error('Identificativo azione non univoco. Aggiornamento bloccato per preservare i dati.')
+        else:
+            selected=matches[0]
+            statuses=['Aperta','In corso','Chiusa']
+            current_status=selected.get('Stato','Aperta')
+            # A fresh form for each action and record version avoids stale fields.
+            form_key=site+'::action_update::'+selected_id+'::'+smart_digest_record(selected)
+            with st.form(form_key):
+                status=st.selectbox('Nuovo stato',statuses,index=statuses.index(current_status) if current_status in statuses else 0)
+                evidence=st.text_area('Evidenza / nota di aggiornamento',value=str(selected.get('Evidenza') or ''))
+                owner=st.text_input('Responsabile',value=str(selected.get('Responsabile') or ''))
+                submitted=st.form_submit_button('Aggiorna azione',type='primary')
+            if submitted:
+                try:
+                    update_action_record(d,selected_id,status,evidence,owner)
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    persist()
+                    st.session_state.hcm_flash=f'Azione {selected_id} aggiornata e salvata · Stato: {status}' if MODE!='session' else f'Azione {selected_id} aggiornata nella sessione · Stato: {status}'
+                    st.rerun()
     records('actions')
 elif page in ['Eventi HSE','Toolbox Talk']:
     key='events' if page=='Eventi HSE' else 'toolbox'
