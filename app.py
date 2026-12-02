@@ -148,6 +148,7 @@ def normalize(data):
             for r in item[k]:
                 if not set(required)<=r.keys(): raise ValueError('Registro incompleto: '+k)
                 if k in ['vehicles','prejob'] and (not isinstance(r['Controlli'],list) or not all(isinstance(c,dict) and {'Sezione','Controllo','Esito','Note'}<=c.keys() for c in r['Controlli'])): raise ValueError('Controlli non validi')
+        if 'smart_import_log' in item and (not isinstance(item['smart_import_log'],list) or not all(isinstance(x,dict) and {'ID','File','Hash','Stato','Destinazione','Importato il','Registrazioni'}<=x.keys() and isinstance(x['Registrazioni'],list) and all(isinstance(r,dict) and r.get('Registro') in REGISTERS and {'ID','Hash record'}<=r.keys() for r in x['Registrazioni']) for x in item['smart_import_log'])):raise ValueError('Storico importazioni non valido')
         item['contacts']={**base['contacts'],**item['contacts']}
     return data
 
@@ -285,6 +286,7 @@ def init():
         st.stop()
 
 ICONS=dict(zip(PAGES,['🏠','📁','📅','🚜','🔍','📋','👥','☑️','🎯','⚠️','💬','📊','🏗️','⚙️','📍']))
+PAGES.insert(1,'Smart Import Center');PAGES.insert(PAGES.index('Dashboard')+1,'Management Report');ICONS.update({'Smart Import Center':'📥','Management Report':'📑'})
 init()
 def switch_site():
     # Reset explicit form widgets to avoid carrying input across sites.
@@ -308,7 +310,7 @@ with st.sidebar:
                 else:
                     st.session_state.sites[name]=new_site(tech);persist();switch_site();st.session_state.hcm_pending_site=name;st.rerun()
     page=st.radio('Navigazione',PAGES,label_visibility='collapsed',format_func=lambda p: ICONS.get(p,'')+'  '+p)
-    st.caption('v0.11 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
+    st.caption('v0.12 · '+{'cloud':'Archivio cloud','local':'Archivio locale','session':'Archivio di sessione'}[MODE])
     if PASSWORD and st.button('Esci'):
         st.session_state.clear();st.rerun()
 d=st.session_state.sites[site]
@@ -728,6 +730,576 @@ def render_activity_layout(site,d):
     download('Layout operativo '+str(day),output,'layout_daily',COLS+['Presenza giorno','Localizzazione','Preposti'])
 
 
+# v0.12 — Smart Import Center: only structured records and provenance are persisted.
+import hashlib
+import zipfile
+import unicodedata
+from datetime import datetime
+from copy import deepcopy
+from pathlib import PurePosixPath
+
+SMART_LIMIT=100*1024*1024
+SMART_MAX_FILES=100
+SMART_MEMBER_LIMIT=50*1024*1024
+SMART_EXPANDED_LIMIT=200*1024*1024
+SMART_TYPES={'pdf','docx','xlsx','pptx','doc','xls','zip','json'}
+SMART_DEST={'Sinottico':('planning','Sinottici'),'Verbale coordinamento':('cse','Gestionale CSE'),'Verbale sopralluogo':('cse','Gestionale CSE'),'Induction':('induction','Induction'),'Pre-Job Check':('prejob','Pre-Job Check'),'Checklist mezzi':('vehicles','Checklist mezzi'),'Sopralluogo HSE':('inspections','Sopralluoghi HSE'),'Toolbox Talk':('toolbox','Toolbox Talk'),'Evento HSE':('events','Eventi HSE'),'Non conformità':('actions','Action Tracker'),'PSC':('','Archivio documentale'),'POS':('','Archivio documentale'),'PEE':('','Archivio documentale'),'Altro / non riconosciuto':('','Archivio documentale')}
+
+def smart_norm(v):
+    s=unicodedata.normalize('NFKD',str(v or '').casefold())
+    return ' '.join(re.sub(r'[^a-z0-9]+',' ',''.join(c for c in s if not unicodedata.combining(c))).split())
+
+def smart_classify(name, text=''):
+    # File name is the first signal. Headings are secondary, not occurrences buried in a CSE verbale.
+    rules=[('Verbale coordinamento',r'\b(?:vcc|verbale\b.{0,65}\bcoordinamento)\b'),('Verbale sopralluogo',r'\b(?:vsc|verbale\b.{0,45}\bsopralluogo\b.{0,25}\b(?:cse|sicurezza)|verbale\b.{0,35}\bsopralluogo)\b'),('Pre-Job Check',r'\b(?:pre\s*job(?:\s*check)?|pjc|last minute risk assessment|lmra|permesso di lavoro)\b'),('Sinottico',r'\b(?:sinottic[oi]|weekly planning)\b'),('Induction',r'\b(?:induction|registro ingressi formativi)\b'),('Checklist mezzi',r'\b(?:check\s*list|schede? (?:di )?verifica|ispezione)\b.{0,35}\b(?:mezzi|veicol[oi]|escavator[ei]|macchin[ae]|attrezzature|autogru|ple)\b'),('Sopralluogo HSE',r'\b(?:sopralluog[oi]|ispezion[ei]|audit)\b.{0,25}\bhse\b'),('Toolbox Talk',r'\b(?:tool\s*box|pillole di sicurezza|sensibilizzazione)\b'),('Non conformità',r'\b(?:non conformita|nc)\b'),('Evento HSE',r'\b(?:infortunio|near miss|evento hse|incidente)\b'),('PSC',r'\b(?:psc|piano di sicurezza e coordinamento)\b'),('POS',r'\b(?:pos|piano operativo di sicurezza)\b'),('PEE',r'\b(?:pee|piano di emergenza)\b')]
+    for origin,val in [('Nome file',smart_norm(PurePosixPath(name).stem)),('Intestazione',smart_norm(text[:1800]))]:
+        for kind,pat in sorted(rules,key=lambda r: 0 if r[0]=='Sopralluogo HSE' else 1):
+            if re.search(pat,val):return kind,origin
+    return 'Altro / non riconosciuto','Nessun segnale univoco'
+
+def smart_date(v):
+    if isinstance(v,datetime):return v.date()
+    if isinstance(v,date):return v
+    s=str(v or '').strip()
+    for fmt in ('%Y-%m-%d','%d/%m/%Y','%d-%m-%Y','%d_%m_%Y'):
+        try:return datetime.strptime(s[:10],fmt).date()
+        except ValueError:pass
+    return None
+
+def smart_find_date(text):
+    for m in re.finditer(r'\b\d{1,2}[/_-]\d{1,2}[/_-]\d{4}\b|\b\d{4}-\d{2}-\d{2}\b',text):
+        d=smart_date(m.group())
+        if d:return str(d)
+    return ''
+
+def smart_text(v):
+    return '' if v is None else str(v).strip()
+
+def smart_zip_check(z,limit=SMART_EXPANDED_LIMIT):
+    members=z.infolist()
+    if len(members)>10000:raise ValueError('Archivio con troppe voci.')
+    if sum(m.file_size for m in members)>limit:raise ValueError('Archivio decompresso oltre il limite di sicurezza.')
+    for m in members:
+        p=PurePosixPath(m.filename.replace('\\','/'))
+        if p.is_absolute() or '..' in p.parts or m.flag_bits&1:raise ValueError('Archivio con percorso non sicuro o cifrato.')
+        if m.file_size>limit:raise ValueError('Elemento decompresso troppo grande.')
+    return members
+
+def smart_files(uploads):
+    count=0;expanded=0
+    if sum(f.size for f in uploads)>SMART_LIMIT:raise ValueError('Pacchetto superiore a 100 MiB: suddividere in lotti.')
+    for f in uploads:
+        ext=f.name.rsplit('.',1)[-1].lower()
+        if ext=='zip':
+            with zipfile.ZipFile(f) as z:
+                members=smart_zip_check(z)
+                for m in members:
+                    if m.is_dir() or PurePosixPath(m.filename).name.startswith(('.', '~$')) or '__MACOSX' in m.filename:continue
+                    count+=1;expanded+=m.file_size
+                    if count>SMART_MAX_FILES or expanded>SMART_EXPANDED_LIMIT:raise ValueError('Limite: 100 documenti e 200 MiB complessivi decompressi.')
+                    name=PurePosixPath(m.filename).name
+                    if m.file_size>SMART_MEMBER_LIMIT or name.rsplit('.',1)[-1].lower() not in SMART_TYPES-{'zip'}:
+                        yield name,None,m.file_size;continue
+                    with z.open(m) as fp:yield name,fp.read(SMART_MEMBER_LIMIT+1),m.file_size
+        else:
+            count+=1;expanded+=f.size
+            if count>SMART_MAX_FILES or expanded>SMART_EXPANDED_LIMIT:raise ValueError('Limite: 100 documenti e 200 MiB complessivi decompressi.')
+            yield f.name,(f.getvalue() if f.size<=SMART_MEMBER_LIMIT and ext in SMART_TYPES else None),f.size
+
+def smart_read(content,ext):
+    """Return page texts and table rows temporarily; never persist raw text or images."""
+    pages=[]; tables=[]; warnings=[]; n=0
+    if ext=='pdf':
+        import pdfplumber
+        with pdfplumber.open(BytesIO(content)) as pdf:
+            n=len(pdf.pages)
+            if n>300:raise ValueError('PDF oltre 300 pagine: suddividere il documento.')
+            for i,p in enumerate(pdf.pages,1):
+                try:
+                    text=p.extract_text() or '';pages.append((i,text))
+                    if text.strip() and len(text.strip())<40:warnings.append('Pagina '+str(i)+' con testo molto scarso.')
+                finally:p.close()
+        if not any(t.strip() for _,t in pages):warnings.append('Scansione senza livello testuale: nessun OCR automatico, verifica manuale obbligatoria.')
+        elif any(not t.strip() for _,t in pages):warnings.append('Documento misto: alcune pagine senza testo, verificare gli allegati/scansioni.')
+    elif ext in ('docx','xlsx','pptx'):
+        with zipfile.ZipFile(BytesIO(content)) as z:smart_zip_check(z)
+        if ext=='xlsx':
+            from openpyxl import load_workbook
+            wb=load_workbook(BytesIO(content),read_only=True,data_only=True,keep_links=False)
+            try:
+                total=0
+                for sh in wb:
+                    data=[]
+                    for row in sh.iter_rows(values_only=True):
+                        total+=len(row)
+                        if total>250000:raise ValueError('Excel oltre 250.000 celle: suddividere il documento.')
+                        data.append(list(row))
+                    tables.append((sh.title,data));pages.append((sh.title,'\n'.join(' | '.join(smart_text(v) for v in r if v is not None) for r in data)))
+                n=len(wb.sheetnames)
+            finally:wb.close()
+        elif ext=='docx':
+            from docx import Document
+            doc=Document(BytesIO(content));pages=[(1,'\n'.join(p.text for p in doc.paragraphs))]
+            for i,t in enumerate(doc.tables,1):
+                rows=[[c.text for c in r.cells] for r in t.rows];tables.append((f'Tabella {i}',rows));pages.append((f'Tabella {i}','\n'.join(' | '.join(r) for r in rows)))
+            n=1
+        else:
+            from pptx import Presentation
+            deck=Presentation(BytesIO(content));n=len(deck.slides)
+            for i,slide in enumerate(deck.slides,1):
+                parts=[]
+                for shape in slide.shapes:
+                    if shape.has_text_frame:parts.append(shape.text)
+                    if shape.has_table:
+                        rows=[[c.text for c in r.cells] for r in shape.table.rows];tables.append((f'Slide {i}',rows));parts.extend(' | '.join(r) for r in rows)
+                pages.append((i,'\n'.join(parts)))
+    elif ext=='json':
+        data=json.loads(content)
+        if not isinstance(data,dict):raise ValueError('JSON non riconosciuto: atteso un oggetto HCM schema_version 1.0.')
+        return [],[],['JSON strutturato: verifica obbligatoria.'],0,data
+    else:warnings.append('Formato legacy non estraibile automaticamente: convertire in DOCX/XLSX o inserire i dati manualmente.')
+    return pages,tables,warnings,n,None
+
+def smart_table_rows(tables, aliases, required):
+    """Only tables with explicit, uniquely mapped headers; no positional guesses."""
+    mapped={smart_norm(a):field for field,items in aliases.items() for a in [field]+items}
+    result=[]
+    for sheet,rows in tables:
+        active=None
+        for i,row in enumerate(rows,1):
+            keys=[mapped.get(smart_norm(v)) for v in row]
+            if required<=set(keys) and len([k for k in keys if k])==len(set(k for k in keys if k)):
+                active=keys;continue
+            if active is None:continue
+            r={k:v for k,v in zip(active,row) if k}
+            if not any(smart_text(v) for v in r.values()):continue
+            if not all(smart_text(r.get(k)) for k in required):
+                if sum(bool(smart_text(r.get(k))) for k in required)>=2:raise ValueError(f'Riga incompleta: {sheet}, {i}.')
+                continue
+            r['Riferimento fonte']=f'{sheet}, riga {i}';result.append(r)
+    return result
+
+def smart_plan_excel(tables):
+    aliases={'Impresa':['Impresa esecutrice','Esecutrice','Appaltatore'],'Attività':['Descrizione attività','Descrizione lavorazione'],'Area':['Area di lavoro','Area di esecuzione'],'Inizio':['Data inizio','Dal'],'Fine':['Data fine','Al'],'Lavoratori':['Numero lavoratori','Nr lavoratori'],'Mezzi':['Mezzi operativi presenti','Mezzi d opera'],'POS':['Riferimento POS'],**{k:[] for k in PLAN_EXTRA+PLAN_DAYS}}
+    out=[]
+    for r in smart_table_rows(tables,aliases,{'Impresa','Attività','Area','Inizio','Fine','Lavoratori'}):
+        a,b=smart_date(r['Inizio']),smart_date(r['Fine']);n=smart_text(r['Lavoratori']).upper()
+        if not a or not b or b<a or not re.fullmatch(r'\d+|X',n):raise ValueError('Riga sinottico con date/presenze non valide: '+r['Riferimento fonte'])
+        rec={k:smart_text(r.get(k)) for k in COLS+PLAN_EXTRA};rec.update({'Inizio':a,'Fine':b,'Lavoratori':int(n) if n.isdigit() else n,'Riferimento fonte':r['Riferimento fonte']});specific={}
+        for j,k in enumerate(PLAN_DAYS):
+            v=smart_text(r.get(k)).upper();day=a-timedelta(days=a.weekday())+timedelta(days=j)
+            if v and not re.fullmatch(r'\d+|X',v):raise ValueError('Presenza giornaliera non valida.')
+            if v and a<=day<=b:specific[str(day)]=int(v) if v.isdigit() else v
+        if specific:rec['Lavoratori per data']=specific
+        out.append(rec)
+    return out
+
+def smart_induction(tables):
+    alias={'Nome':['Nome e cognome','Cognome e nome','Nominativo','Lavoratore'],'Appaltatore':['Impresa','Ditta','Società'],'ID lavoratore':['ID','Matricola','Badge'],'Data':['Data induction','Data sessione'],'Ora':[],'Sito':['Area'],'Animator':['Formatore','Docente'],'Codice documento':[],'Argomenti':['Argomenti trattati']}
+    out=[]
+    for sheet,table in tables:
+        rows=smart_table_rows([(sheet,table)],alias,{'Nome','Appaltatore','ID lavoratore'});metadata={}
+        # Only labelled two-column pairs, outside the participant table.
+        for row in table:
+            if any(smart_norm(v) in ('nome','nominativo','appaltatore','matricola','id lavoratore','id') for v in row):continue
+            for j,v in enumerate(row[:-1]):
+                key=smart_norm(v)
+                if key in {'data','ora','sito','argomenti trattati','animator','formatore','codice documento'} and smart_text(row[j+1]):metadata[key]=row[j+1]
+        for r in rows:
+            dt=smart_date(r.get('Data') or metadata.get('data'));day=str(dt) if dt else ''
+            out.append({'Nome':smart_text(r['Nome']),'Appaltatore':smart_text(r['Appaltatore']),'ID lavoratore':smart_text(r['ID lavoratore']),'Data':day,'Ora':smart_text(r.get('Ora') or metadata.get('ora')),'Sito':smart_text(r.get('Sito') or metadata.get('sito')),'Animator':smart_text(r.get('Animator') or metadata.get('animator') or metadata.get('formatore')),'Codice documento':smart_text(r.get('Codice documento') or metadata.get('codice documento')),'Argomenti':smart_text(r.get('Argomenti') or metadata.get('argomenti trattati')),'Riferimento fonte':r['Riferimento fonte']})
+    return out
+
+def smart_cse(pages,filename,kind):
+    first=pages[0][1] if pages else '';number=re.search(r'\bV(?:CC|SC)\s*n\s*[°ºo.]?\s*(\d+)',first,re.I) or re.search(r'verbale\s*n\s*[°ºo.]?\s*(\d+)',filename,re.I)
+    day=smart_find_date(first) or smart_find_date(filename)
+    topics=[];inside=False;current=None
+    # Known CSE format: section 2 ARGOMENTI TRATTATI, numbered paragraphs. Stop at general prescriptions / footer.
+    for pno,text in pages:
+        if not isinstance(pno,int):continue
+        for line in text.splitlines():
+            s=line.strip()
+            if re.match(r'^2\s*\.\s*ARGOMENTI TRATTATI',s,re.I):inside=True;continue
+            if re.match(r'^3\s*\.\s*PRESCRIZIONI GENERALI',s,re.I):inside=False;break
+            if not inside:continue
+            if re.match(r'^(FIRMA DEL CSE|ENEL Green Power spa|Coordinamento per la Sicurezza prot\.|PROTOCOLLO:|Cantiere Sottostazione|Comuni di|VCC n|VERBALE di|Art\. 92|XV del D\.|Pag\.\s*\d|\d{1,2}/\d{1,2}/\d{4}$)',s,re.I):continue
+            m=re.match(r'^(\d+)\)\s*(.+)',s)
+            if m:
+                current={'Punto':m.group(1),'Pagina':str(pno),'Testo':m.group(2)};topics.append(current)
+            elif current and s:
+                # Avoid closing generic text on the next page becoming part of the last topic.
+                if re.match(r'^(Il CSE precisa|Copia del presente|Eventuali osservazioni|Alla riunione)',s,re.I):inside=False;break
+                current['Testo']+=' '+s
+        if not inside and topics:break
+    candidates=[]
+    for t in topics:
+        if re.search(r'\b(?:necessit[aà]|si richiede|viene richiesto|si concorda|dovr[aà]|si propone|opportunit[aà]|si ribadisce)\b',t['Testo'],re.I):
+            candidates.append({'Importa':False,'Descrizione':t['Testo'],'Responsabile':'','Scadenza':'','Riferimento fonte':'Punto '+t['Punto']+' · pagina '+t['Pagina']})
+    summary='\n\n'.join('Punto '+t['Punto']+' (p. '+t['Pagina']+'): '+t['Testo'] for t in topics)
+    aff=re.search(r'Mandataria e Affidataria\s*:\s*([^\n]+)',first,re.I)
+    company=aff.group(1).strip() if aff else ''
+    return {'Tipo':kind,'Numero':number.group(1) if number else '','Data':day,'Impresa':company,'Contenuto':summary,'Link':''},candidates
+
+def smart_analyze(name,content,size):
+    ext=name.rsplit('.',1)[-1].lower();kind,origin=smart_classify(name)
+    item={'file':name,'size':size,'hash':hashlib.sha256(content).hexdigest() if content is not None else '', 'kind':kind,'signal':origin,'warnings':[],'rows':[],'actions':[],'meta':{},'pages':0}
+    if content is None or len(content)>SMART_MEMBER_LIMIT:
+        item['warnings']=['File oltre 50 MiB o formato non supportato: non elaborato.'];return item
+    try:
+        pages,tables,warnings,n,data=smart_read(content,ext);item['pages']=n;item['warnings']=warnings
+        head='\n'.join(t for _,t in pages[:3]);kind,origin=smart_classify(name,head);item.update(kind=kind,signal=origin)
+        meta={'Data':smart_find_date(head) or smart_find_date(name),'Revisione':'','Numero':'','Impresa':'','Link':'','Note':''}
+        rev=re.search(r'\brev(?:isione)?[ ._-]*([0-9]+[a-z]?)\b',name+' '+head[:1500],re.I);meta['Revisione']=rev.group(1) if rev else ''
+        item['meta']=meta
+        if data is not None:
+            # Power Automate is optional. Only explicit sinottico schema is supported in this release.
+            if data.get('schema_version')!='1.0' or 'sinottico' not in smart_norm(data.get('tipologia_documento')):raise ValueError('JSON non supportato: in questa revisione è previsto solo lo schema 1.0 dei sinottici.')
+            item['kind']='Sinottico';item['signal']='JSON HCM 1.0';meta['Revisione']=smart_text(data.get('revisione'))
+            rows=[]
+            for r in data.get('attivita',[]):
+                daily={}
+                for p in r.get('presenze_giornaliere',[]):
+                    if p.get('attivita_prevista') is not True:continue
+                    day=smart_date(p.get('data'));v=p.get('numero_lavoratori')
+                    if not day or (v is not None and (type(v) is not int or v<0)):raise ValueError('Presenze JSON non valide.')
+                    daily[str(day)]='X' if v is None else v
+                if not daily:raise ValueError('Attività JSON senza date esplicite.')
+                for day,v in sorted(daily.items()):
+                    dt=smart_date(day);rows.append({'Impresa':smart_text(r.get('impresa')),'Attività':smart_text(r.get('descrizione')),'Area':smart_text(r.get('area')),'Inizio':dt,'Fine':dt,'Lavoratori':v,'Mezzi':', '.join(r.get('mezzi') or []),'POS':smart_text(r.get('riferimento_pos')),'Preposti':smart_text(r.get('preposto')),'PSC':smart_text(r.get('riferimento_psc')),'Attrezzature':', '.join(r.get('attrezzature') or []),'Lavoratori per data':{day:v}})
+            item['rows']=rows
+        elif kind=='Sinottico':
+            if ext=='pdf' and any(t.strip() for _,t in pages):item['rows']=parse_planning_pdf(content,name)
+            elif ext in ('xlsx','docx'):item['rows']=smart_plan_excel(tables)
+        elif kind=='Induction' and tables:item['rows']=smart_induction(tables)
+        elif kind in ('Verbale coordinamento','Verbale sopralluogo') and any(t.strip() for _,t in pages):
+            rec,candidates=smart_cse(pages,name,kind);item['rows']=[rec];item['actions']=candidates;meta['Numero']=rec['Numero'];meta['Data']=rec['Data'];meta['Impresa']=rec['Impresa']
+            if not rec['Contenuto']:item['warnings'].append('Struttura verbale non riconosciuta: integrare il contenuto manualmente.')
+        elif kind=='Pre-Job Check' and not any(t.strip() for _,t in pages):item['warnings'].append('Possibile fascicolo misto PJC, PtW e Toolbox Talk: non contare una pagina o un file come verifica effettuata.')
+        if not item['rows']:item['warnings'].append('Solo classificazione/metadati disponibili. Nessuna registrazione operativa generata automaticamente.')
+    except Exception as exc:
+        # Do not expose raw stack traces or document contents in error logs.
+        item['rows']=[];item['actions']=[];item['warnings'].append('Estrazione non completata ('+type(exc).__name__+'). Verificare il formato; documento da trattare manualmente.')
+    return item
+
+def smart_log(d):return d.setdefault('smart_import_log',[])
+
+def smart_duplicate(d,digest):
+    return bool(digest and (any(x.get('Hash')==digest and x.get('Stato')!='Annullato' for x in d.get('smart_import_log',[])) or any(r.get('Hash PDF')==digest or r.get('Hash origine')==digest for key in REGISTERS for r in d[key])))
+
+def smart_row_identity(reg,r):
+    if reg=='planning':return tuple(smart_norm(r.get(k)) for k in ('Impresa','Area','Attività'))+(str(r.get('Inizio')),str(r.get('Fine')))
+    if reg=='induction':return (smart_norm(r.get('Appaltatore')),smart_norm(r.get('ID lavoratore')),str(r.get('Data')),smart_norm(r.get('Ora')),smart_norm(r.get('Sito')))
+    if reg=='cse':return (smart_norm(r.get('Tipo')),smart_norm(r.get('Numero')),str(r.get('Data')))
+    return None
+
+def smart_validate(item,rows,companies):
+    reg=SMART_DEST[item['kind']][0];valid=[]
+    for row in rows:
+        r=deepcopy(row);field='Appaltatore' if reg=='induction' else 'Impresa'
+        matches=[c for c in companies if company_key(c)==company_key(r.get(field,''))]
+        if len(matches)!=1:raise ValueError('Associa ogni impresa a un’anagrafica del cantiere.')
+        r[field]=matches[0]
+        if reg=='planning':
+            a,b=smart_date(r.get('Inizio')),smart_date(r.get('Fine'))
+            if not a or not b or b<a or not all(smart_text(r.get(k)) for k in ['Area','Attività']):raise ValueError('Area, attività e periodo validi sono obbligatori.')
+            n=smart_text(r.get('Lavoratori')).upper()
+            if not re.fullmatch(r'\d+|X|VEDI GIORNI',n):raise ValueError('Lavoratori: numero intero, X o Vedi giorni (presenze specifiche).')
+            r.update(Inizio=a,Fine=b,Lavoratori=int(n) if n.isdigit() else ('Vedi giorni' if n=='VEDI GIORNI' else n))
+            daily=r.get('Lavoratori per data',{})
+            if n=='VEDI GIORNI' and not daily:raise ValueError('Presenze specifiche mancanti.')
+            for k,v in daily.items():
+                day=smart_date(k)
+                if not day or not a<=day<=b or not re.fullmatch(r'\d+|X|',str(v).upper()):raise ValueError('Presenze specifiche incompatibili con il periodo.')
+            for k in COLS+PLAN_EXTRA:r.setdefault(k,'')
+        elif reg=='induction':
+            if not smart_date(r.get('Data')) or not all(smart_text(r.get(k)) for k in ('Nome','ID lavoratore','Animator')):raise ValueError('Data, nominativo, ID e formatore obbligatori.')
+            r['Data']=str(smart_date(r['Data']))
+            for k in ('Ora','Sito','Codice documento','Argomenti'):r.setdefault(k,'')
+        elif reg=='cse':
+            if not smart_date(r.get('Data')) or not smart_text(r.get('Numero')) or not smart_text(r.get('Contenuto')):raise ValueError('Numero, data e contenuto del verbale obbligatori.')
+            r['Data']=str(smart_date(r['Data']));r['Tipo']=item['kind']
+        else:raise ValueError('Per questo formato è disponibile la sola registrazione documentale da verificare.')
+        valid.append(r)
+    return reg,valid
+
+def smart_digest_record(r):return hashlib.sha256(encode(r).encode()).hexdigest()
+
+def smart_file_identity(name):
+    return re.sub(r'\brev(?:isione)?\s*\d+[a-z]?\b','',smart_norm(PurePosixPath(name).stem)).strip()
+
+def smart_commit(d,item,rows,actions,meta,metadata_only=False):
+    digest=item['hash'];kind=item['kind']
+    if not digest or smart_duplicate(d,digest):raise ValueError('File non elaborabile o duplicato già presente.')
+    reg=SMART_DEST[kind][0];batch=uuid4().hex;new=[];refs=[]
+    if not metadata_only:
+        reg,valid=smart_validate(item,rows,d['companies'])
+        if not valid:raise ValueError('Nessuna registrazione operativa valida.')
+        if reg=='planning':
+            identity=smart_file_identity(item['file'])
+            for old in d[reg]:
+                source=old.get('File PDF') or old.get('File origine')
+                same_period=any(r.get('Periodo PDF') and r.get('Periodo PDF')==old.get('Periodo PDF') and smart_norm(r.get('Affidataria PDF')) and smart_norm(r.get('Affidataria PDF'))==smart_norm(old.get('Affidataria PDF')) for r in valid)
+                if (source and identity and smart_file_identity(source)==identity) or same_period:raise ValueError('Possibile nuova revisione dello stesso sinottico: annullare o riconciliare il precedente prima di importare.')
+        seen={smart_row_identity(reg,r) for r in d[reg]}
+        for r in valid:
+            identity=smart_row_identity(reg,r)
+            if identity is not None and identity in seen:raise ValueError('Possibile duplicato o revisione: conflitto con una registrazione esistente. Nessuna sovrascrittura automatica.')
+            seen.add(identity)
+            if reg=='planning':
+                # Same company/area/activity overlapping a different imported revision: stop for manual reconciliation.
+                for old in d[reg]:
+                    if smart_row_identity(reg,old)[:3]==identity[:3] and max(smart_date(old['Inizio']),r['Inizio'])<=min(smart_date(old['Fine']),r['Fine']):raise ValueError('Attività sovrapposta allo storico: verificare la revisione prima di importare.')
+            if reg=='induction':r['Sessione']=hashlib.sha256((batch+'|'+str(r.get('Data'))+'|'+str(r.get('Ora'))+'|'+str(r.get('Sito'))+'|'+str(r.get('Animator'))).encode()).hexdigest()[:10]
+            rec={**r,'ID':uuid4().hex[:10],'Import ID':batch,'Hash origine':digest,'File origine':item['file']}
+            new.append((reg,rec))
+        if reg=='cse':
+            for a in actions:
+                if not a.get('Importa'):continue
+                if not smart_text(a.get('Descrizione')):raise ValueError('Descrizione azione mancante.')
+                # No fabricated owner or deadline. Empty deadline is explicitly unspecified.
+                due=smart_date(a.get('Scadenza')) if smart_text(a.get('Scadenza')) else None
+                if smart_text(a.get('Scadenza')) and not due:raise ValueError('Scadenza azione non valida.')
+                rec={'ID':uuid4().hex[:10],'Import ID':batch,'Hash origine':digest,'File origine':item['file'],'Fonte':kind,'Verbale ID':new[0][1]['ID'],'Impresa':valid[0]['Impresa'],'Descrizione':smart_text(a['Descrizione']),'Responsabile':smart_text(a.get('Responsabile')) or 'Da assegnare','Scadenza':str(due) if due else '', 'Stato':'Aperta','Riferimento fonte':smart_text(a.get('Riferimento fonte'))}
+                if any(smart_norm(x.get('Descrizione'))==smart_norm(rec['Descrizione']) and company_key(x.get('Impresa'))==company_key(rec['Impresa']) for x in d['actions']):raise ValueError('Possibile azione già presente: deselezionarla e verificare lo storico.')
+                new.append(('actions',rec))
+    for key,r in new:refs.append({'Registro':key,'ID':r['ID'],'Hash record':smart_digest_record(r)})
+    # metadata-only records are not operational entries and do not inflate KPIs.
+    status='Da verificare' if metadata_only and reg else ('Metadati' if metadata_only else 'Importato')
+    log={'ID':batch,'File':item['file'],'Hash':digest,'Tipo':kind,'Destinazione':SMART_DEST[kind][1],'Stato':status,'Importato il':datetime.now().isoformat(timespec='seconds'),'Dimensione byte':item['size'],'Pagine / fogli':item['pages'],'Riconoscimento':item['signal'],'Avvisi':item['warnings'],'Dati':{k:smart_text(meta.get(k)) for k in ('Data','Revisione','Numero','Impresa','Link','Note')},'Registrazioni':refs}
+    # all mutations after validation
+    for key,r in new:d[key].append(r)
+    smart_log(d).append(log)
+    return log
+
+def smart_undo(d,entry):
+    if entry.get('Stato')=='Annullato':raise ValueError('Importazione già annullata.')
+    refs=entry.get('Registrazioni',[]);found=[]
+    for ref in refs:
+        reg=ref['Registro'];matches=[r for r in d[reg] if r.get('ID')==ref['ID'] and r.get('Import ID')==entry['ID']]
+        if len(matches)!=1 or smart_digest_record(matches[0])!=ref['Hash record']:raise ValueError('Registrazioni modificate dopo importazione: annullamento bloccato per preservare lo storico.')
+        found.append((reg,matches[0]))
+    for reg,row in found:d[reg].remove(row)
+    entry['Stato']='Annullato';entry['Annullato il']=datetime.now().isoformat(timespec='seconds')
+
+def smart_history_view(d,destination=None):
+    logs=[x for x in d.get('smart_import_log',[]) if destination is None or x.get('Destinazione')==destination]
+    if not logs:return
+    with st.expander('📂 Documenti riconosciuti / storico importazioni',expanded=destination is None):
+        entries=[{k:x.get(k,'') for k in ['File','Tipo','Destinazione','Stato','Importato il','Pagine / fogli']}|{'Data documento':x.get('Dati',{}).get('Data',''),'Revisione':x.get('Dati',{}).get('Revisione',''),'Impresa':x.get('Dati',{}).get('Impresa',''),'Link originale':x.get('Dati',{}).get('Link',''),'Note':x.get('Dati',{}).get('Note',''),'Righe importate':len(x.get('Registrazioni',[])),'Avvisi':' | '.join(x.get('Avvisi',[]))} for x in logs]
+        st.dataframe(pd.DataFrame(entries),hide_index=True,use_container_width=True)
+        download('Storico documenti',entries,'smart_history_'+str(PAGES.index(page)))
+        if destination is None:
+            active=[x for x in logs if x.get('Stato')!='Annullato']
+            if active:
+                entry=st.selectbox('Importazione da annullare',active,format_func=lambda x:x['File']+' · '+x['Importato il'],key=site+'::smart_undo_select')
+                ack=st.checkbox('Confermo annullamento delle sole registrazioni originali non modificate',key=site+'::smart_undo_ack')
+                if st.button('Annulla importazione selezionata',disabled=not ack):
+                    try:smart_undo(d,entry);persist();st.rerun()
+                    except ValueError as exc:st.error(str(exc))
+
+def render_smart_import(site,d):
+    st.caption('PDF, Word, Excel, PowerPoint, ZIP o JSON. I documenti originali non vengono salvati su Supabase. Solo dati utili, metadati e riferimenti fonte.')
+    st.warning('Prototipo su infrastruttura esterna: usare documenti fittizi o autorizzati. Le scansioni e le firme non vengono interpretate automaticamente. Il caricamento trasferisce temporaneamente i file al server Streamlit.')
+    key=site+'::smart_stage';gen=site+'::smart_upload_gen';st.session_state.setdefault(gen,0)
+    stage=st.session_state.get(key,[])
+    if not stage:
+        uploads=st.file_uploader('Carica documenti multipli o un archivio ZIP',type=sorted(SMART_TYPES),accept_multiple_files=True,key=site+'::smart_uploader'+str(st.session_state[gen]))
+        st.caption('Limiti prudenziali: 100 MiB per lotto, 50 MiB per file, 100 documenti, 200 MiB decompressi. Lettore PDF sinottici PAVING: limite preesistente 15 MiB / 30 pagine. Nessuna garanzia di prestazioni prima dello stress test.')
+        if uploads:st.write(f'{len(uploads)} file selezionati · {sum(x.size for x in uploads)/1024**2:.2f} MiB')
+        if st.button('Analizza documenti',type='primary',disabled=not uploads):
+            status=st.empty();stage=[];error=''
+            try:
+                for i,(name,raw,size) in enumerate(smart_files(uploads),1):
+                    status.info(f'Elaborazione documento {i}: {name}')
+                    stage.append(smart_analyze(name,raw,size));del raw
+            except (ValueError,zipfile.BadZipFile,OSError) as exc:error=str(exc)
+            st.session_state[key]=stage;st.session_state[key+'::error']=error;st.session_state[gen]+=1;st.rerun()
+    if st.session_state.get(key+'::error'):st.warning('Lotto interrotto: '+st.session_state[key+'::error']+' I risultati già analizzati restano disponibili.')
+    if stage:
+        st.caption('Verifica destinazione e dati. Puoi registrare soltanto i metadati dei documenti non estraibili; le attività non confermate non alimentano le dashboard.')
+        st.dataframe(pd.DataFrame([{'File':x['file'],'Tipologia':x['kind'],'Destinazione':SMART_DEST[x['kind']][1],'Righe proposte':len(x['rows']),'Stato':'Duplicato' if smart_duplicate(d,x['hash']) else ('Da verificare' if x['warnings'] or not x['rows'] else 'Pronto alla verifica'),'Segnale':x['signal']} for x in stage]),hide_index=True,use_container_width=True)
+        with st.expander('Conferma multipla · documenti con dati già coerenti'):
+            ready={};not_ready=[]
+            for j,x in enumerate(stage):
+                if not x['hash'] or smart_duplicate(d,x['hash']):continue
+                if not x['rows'] or x['warnings'] or x['kind']=='Altro / non riconosciuto':continue
+                try:
+                    reg,rr=smart_validate(x,x['rows'],d['companies']);ready[j]=(x,rr)
+                except ValueError:not_ready.append(x['file'])
+            if ready:
+                st.caption('Controlla ogni anteprima qui sotto. Sono inclusi solo documenti con campi minimi e associazioni imprese esatte. Nessuna azione CSE viene generata in modalità multipla.')
+                selected=st.multiselect('Documenti da confermare insieme',list(ready),format_func=lambda j:stage[j]['file'],key=site+'::smart_batch_selection'+str(st.session_state[gen]))
+                for j in selected:
+                    x,rr=ready[j];st.markdown('**'+x['file']+'**');st.dataframe(pd.DataFrame(rr),hide_index=True,use_container_width=True)
+                ack=st.checkbox('Ho controllato tutti i documenti selezionati, i dati estratti e le imprese. Confermo importazione multipla senza generazione automatica delle azioni CSE.',key=site+'::smart_batch_ack'+str(st.session_state[gen]))
+                if st.button('Salva documenti selezionati',disabled=not (selected and ack),key=site+'::smart_batch_save'):
+                    errors=[];completed=0
+                    for j in selected:
+                        x,rr=ready[j]
+                        try:smart_commit(d,x,rr,[],x['meta']);completed+=1
+                        except ValueError as exc:errors.append(x['file']+': '+str(exc))
+                    if completed:persist()
+                    st.session_state[key+'::batch_result']=f'{completed} documenti salvati.'+('\n'+'\n'.join(errors) if errors else '');st.rerun()
+            else:st.info('Nessun documento pronto per conferma multipla. Usa la verifica per singolo documento.')
+            if not_ready:st.caption('Da completare: '+', '.join(not_ready))
+        if st.session_state.get(key+'::batch_result'):st.info(st.session_state[key+'::batch_result'])
+        with st.expander('Smista più documenti come metadati / da verificare'):
+            pending=[j for j,x in enumerate(stage) if x['hash'] and not smart_duplicate(d,x['hash']) and not x['rows'] and x['kind']!='Altro / non riconosciuto']
+            if pending:
+                chosen=st.multiselect('Documenti da smistare senza alimentare KPI',pending,format_func=lambda j:stage[j]['file']+' → '+SMART_DEST[stage[j]['kind']][1],key=site+'::smart_meta_selection'+str(st.session_state[gen]))
+                ack_meta=st.checkbox('Confermo tipologia e cantiere; questi documenti rimarranno metadati e non verifiche eseguite.',key=site+'::smart_meta_ack'+str(st.session_state[gen]))
+                if st.button('Registra metadati selezionati',disabled=not(chosen and ack_meta),key=site+'::smart_meta_save'):
+                    errors=[];completed=0
+                    for j in chosen:
+                        x=stage[j]
+                        try:smart_commit(d,x,[],[],x['meta'],metadata_only=True);completed+=1
+                        except ValueError as exc:errors.append(x['file']+': '+str(exc))
+                    if completed:persist()
+                    st.session_state[key+'::batch_result']=f'{completed} documenti smistati.'+('\n'+'\n'.join(errors) if errors else '');st.rerun()
+            else:st.caption('Nessun documento riconosciuto da registrare solo come metadati.')
+        idx=st.selectbox('Documento da verificare',range(len(stage)),format_func=lambda i:stage[i]['file'],key=site+'::smart_pick')
+        item=stage[idx];wkey=site+'::smart_item::'+str(st.session_state[gen])+'::'+str(idx)
+        if smart_duplicate(d,item['hash']):st.info('Documento già importato o registrato. Nessuna duplicazione.')
+        elif not item['hash']:st.error('Documento non elaborabile entro i limiti impostati.')
+        else:
+            for w in item['warnings']:st.warning(w)
+            kind=st.selectbox('Tipologia / destinazione',list(SMART_DEST),index=list(SMART_DEST).index(item['kind']),key=wkey+'kind')
+            # Correcting the category does not silently reinterpret extracted records.
+            working={**item,'kind':kind};meta=item['meta'];is_operational=bool(item['rows']) and kind==item['kind'] and SMART_DEST[kind][0] in ('planning','induction','cse')
+            c1,c2,c3=st.columns(3);docdate=c1.text_input('Data documento (AAAA-MM-GG)',meta.get('Data',''),key=wkey+'date');revision=c2.text_input('Revisione',meta.get('Revisione',''),key=wkey+'rev');number=c3.text_input('Numero documento',meta.get('Numero',''),key=wkey+'num')
+            opts=['']+d['companies'];suggested=next((c for c in d['companies'] if company_key(c)==company_key(meta.get('Impresa',''))),'');company=st.selectbox('Impresa di riferimento (se nota)',opts,index=opts.index(suggested),key=wkey+'company');
+            if meta.get('Impresa'):st.caption('Impresa rilevata nel documento: '+meta['Impresa'])
+            url=st.text_input('Link SharePoint originale (facoltativo)',key=wkey+'url');note=st.text_area('Note / riferimenti da verificare',key=wkey+'note')
+            edited=[];actions=[]
+            mode=st.radio('Tipo di registrazione',['Dati operativi + metadati','Solo metadati / da verificare'] if is_operational else ['Solo metadati / da verificare'],key=wkey+'mode')
+            if mode.startswith('Dati'):
+                reg=SMART_DEST[kind][0]
+                if reg=='planning':
+                    source_field='Esecutrice PDF' if any(r.get('Esecutrice PDF') for r in item['rows']) else 'Impresa'
+                    mapping={};labels=list(dict.fromkeys(r.get(source_field,'') for r in item['rows']))
+                    for j,label in enumerate(labels):
+                        opts=['']+d['companies'];match=next((c for c in d['companies'] if company_key(c)==company_key(label)),'')
+                        mapping[label]=st.selectbox('Associa: '+str(label),opts,index=opts.index(match),key=wkey+'map'+str(j))
+                    st.caption('Le imprese multiple originali e le presenze puntuali sono conservate. Per modificare i giorni specifici usa il dettaglio del sinottico dopo la conferma.')
+                    fields=['Area','Attività','Mezzi','POS','PSC','Attrezzature','PtW','Pre Job Check','Preposti','Alto rischio','Prescrizioni CSE']
+                    frame=pd.DataFrame([{k:smart_text(r.get(k)) for k in fields}|{'Inizio':str(r['Inizio']),'Fine':str(r['Fine']),'Lavoratori':str(r['Lavoratori']),'Esecutrice originale':str(r.get(source_field,'')),'Presenze specifiche':encode(r.get('Lavoratori per data',{}))} for r in item['rows']])
+                    ed=st.data_editor(frame,hide_index=True,use_container_width=True,disabled=['Inizio','Fine','Lavoratori','Esecutrice originale','Presenze specifiche'],key=wkey+'plan')
+                    for old,values in zip(item['rows'],ed.fillna('').to_dict('records')):edited.append({**old,**{k:values[k] for k in fields},'Impresa':mapping[old.get(source_field,'')]})
+                elif reg=='induction':
+                    ed=st.data_editor(pd.DataFrame(item['rows']).fillna(''),hide_index=True,use_container_width=True,key=wkey+'ind',column_config={'Appaltatore':st.column_config.SelectboxColumn('Appaltatore',options=list(dict.fromkeys(d['companies']+[r['Appaltatore'] for r in item['rows']]))),'Riferimento fonte':st.column_config.TextColumn(disabled=True)})
+                    edited=ed.fillna('').to_dict('records')
+                else:
+                    content=st.text_area('Contenuto utile del verbale (argomenti trattati)',item['rows'][0].get('Contenuto',''),height=300,key=wkey+'cse')
+                    edited=[{'Tipo':kind,'Numero':number,'Data':docdate,'Impresa':company,'Contenuto':content,'Link':url}]
+                    if item['actions']:
+                        st.caption('Possibili azioni individuate negli argomenti trattati, non NC automatiche. Seleziona solo richieste effettive e modifica la descrizione. Nessuna prescrizione generale viene trasformata automaticamente in azione.')
+                        actions=st.data_editor(pd.DataFrame(item['actions']),hide_index=True,use_container_width=True,disabled=['Riferimento fonte'],key=wkey+'actions').fillna('').to_dict('records')
+            if not d['companies'] and is_operational:st.info('Inserire le imprese in Amministrazione cantiere prima di importare dati operativi.')
+            ack=st.checkbox('Ho verificato il documento originale, il cantiere, i dati e le eventuali azioni. Il documento non costituisce un’autorizzazione generata da HCM.',key=wkey+'ack')
+            if st.button('Conferma e salva documento',type='primary',disabled=not ack,key=wkey+'save'):
+                try:
+                    if docdate and not smart_date(docdate):raise ValueError('Data documento non valida.')
+                    if url and not url.startswith('https://'):raise ValueError('Inserire un link HTTPS oppure lasciare vuoto.')
+                    smart_commit(d,working,edited,actions,{'Data':docdate,'Revisione':revision,'Numero':number,'Impresa':company,'Link':url,'Note':note},metadata_only=not mode.startswith('Dati'));persist();st.rerun()
+                except ValueError as exc:st.error(str(exc))
+        if st.button('Chiudi lotto e libera anteprime',key=site+'::smart_clear'):
+            st.session_state.pop(key,None);st.session_state.pop(key+'::error',None);st.session_state.pop(key+'::batch_result',None);st.session_state[gen]+=1;st.rerun()
+    smart_history_view(d)
+    st.caption('Le nuove revisioni non sostituiscono automaticamente quelle precedenti. In caso di conflitto, annullare la precedente importazione solo se ancora intatta oppure riconciliare manualmente. Le azioni già aggiornate non vengono eliminate.')
+
+
+# Weekly HSE Report: editable 16:9 slides, entirely within Python. No external AI.
+def smart_report_data(item,monday):
+    end=monday+timedelta(days=6);days=[monday+timedelta(days=i) for i in range(7)]
+    def period(key,a=monday,b=end):return [r for r in item[key] if overview_date(r.get('Data')) is not None and a<=overview_date(r['Data'])<=b]
+    daily=[layout_daily(item['planning'],day) for day in days];layout=item.get('activity_layout') or {'points':[],'aliases':{},'features':[]}
+    # Use period-filtered rows for report counts, not a headcount derived from X markers.
+    active=[r for r in item['planning'] if any(layout_daily([r],day) for day in days)]
+    open_actions=[r for r in item['actions'] if r.get('Stato')!='Chiusa']
+    overdue=[r for r in open_actions if overview_date(r.get('Scadenza')) and overview_date(r['Scadenza'])<TODAY]
+    metrics=[('Attività / segmenti pianificati',len(active)),('Partecipazioni induction',len(period('induction'))),('Checklist mezzi',len(period('vehicles'))),('Sopralluoghi HSE',len(period('inspections'))),('Verbali CSE',len(period('cse'))),('Pre-Job Check',len(period('prejob'))),('Eventi registrati',len(period('events'))),('Toolbox Talk',len(period('toolbox')))]
+    return {'days':days,'daily':daily,'active':active,'layout':layout,'metrics':metrics,'induction':period('induction'),'vehicles':period('vehicles'),'inspections':period('inspections'),'cse':period('cse'),'prejob':period('prejob'),'events':period('events'),'toolbox':period('toolbox'),'open':open_actions,'overdue':overdue,'lookahead':[len(layout_daily(item['planning'],day+timedelta(days=7))) for day in days],'pending':[x for x in item.get('smart_import_log',[]) if x.get('Stato')=='Da verificare']}
+
+def smart_weekly_pptx(site,item,monday,map_day,attention):
+    from pptx import Presentation
+    from pptx.util import Inches, Pt
+    from pptx.dml.color import RGBColor
+    from pptx.enum.shapes import MSO_SHAPE
+    from pptx.enum.text import MSO_ANCHOR
+    import math
+    r=smart_report_data(item,monday);deck=Presentation();deck.slide_width=Inches(13.333);deck.slide_height=Inches(7.5)
+    palette={'navy':'123D58','teal':'008D86','blue':'1666AD','light':'EEF4F7','gray':'556B78','white':'FFFFFF','amber':'B27722','red':'B04B43'}
+    def color(c):return RGBColor.from_string(palette.get(c,c))
+    def rect(sl,x,y,w,h,fill='light'):
+        q=sl.shapes.add_shape(MSO_SHAPE.RECTANGLE,Inches(x),Inches(y),Inches(w),Inches(h));q.fill.solid();q.fill.fore_color.rgb=color(fill);q.line.fill.background();return q
+    def txt(sl,x,y,w,h,text,size=18,bold=False,fg='navy'):
+        q=sl.shapes.add_textbox(Inches(x),Inches(y),Inches(w),Inches(h));tf=q.text_frame;tf.word_wrap=True;tf.margin_left=tf.margin_right=Inches(.04);tf.margin_top=tf.margin_bottom=Inches(.02)
+        for i,line in enumerate(str(text).split('\n')):
+            p=tf.paragraphs[0] if i==0 else tf.add_paragraph();p.text=line;p.font.name='Aptos';p.font.size=Pt(size);p.font.bold=bold;p.font.color.rgb=color(fg);p.space_after=Pt(3)
+        return q
+    def slide(title,sub=''):
+        sl=deck.slides.add_slide(deck.slide_layouts[6]);rect(sl,0,0,13.333,.16,'teal');txt(sl,.45,.34,12.4,.55,title,28,True);txt(sl,.47,1.02,12.3,.5,sub,13,False,'gray');rect(sl,.45,7.04,12.4,.018,'teal');txt(sl,.47,7.12,11.7,.25,f'HCM  |  {site}  |  W{monday.isocalendar().week:02d}  |  {TODAY:%d/%m/%Y}',10,False,'gray');txt(sl,12.1,7.12,.65,.25,str(len(deck.slides)),10,True,'gray');return sl
+    def kpi(sl,x,y,w,h,label,n):
+        rect(sl,x,y,w,h);txt(sl,x+.14,y+.12,w-.28,.5,label,14,True,'gray');txt(sl,x+.14,y+.6,w-.28,h-.65,n,33,True,'teal')
+    def bars(sl,labels,values,x,y,w,h,unit=''):
+        n=max(1,len(labels));step=h/n;mx=max([1]+values)
+        for i,(label,v) in enumerate(zip(labels,values)):
+            yy=y+i*step;txt(sl,x,yy,2.1,step,label,15);rect(sl,x+2.2,yy+.06,w-3.1,min(.35,step-.12),'light')
+            if v:rect(sl,x+2.2,yy+.06,(w-3.1)*v/mx,min(.35,step-.12),'teal')
+            txt(sl,x+w-.85,yy,.8,step,str(v),15,True)
+    def shorten(v,n):
+        v=' '.join(str(v or '').split());return v if len(v)<=n else v[:n-1]+'…'
+    def list_rows(sl,rows,empty):
+        if not rows:txt(sl,.65,1.8,11.9,1,empty,20,False,'gray');return
+        for i,(head,body) in enumerate(rows[:5]):
+            yy=1.65+i*1.02;rect(sl,.55,yy,12.2,.9,'light');txt(sl,.73,yy+.08,3.0,.73,shorten(head,90),14,True);txt(sl,3.75,yy+.08,8.75,.73,shorten(body,220),13)
+        if len(rows)>5:txt(sl,.65,6.8,12,.25,f'Altre {len(rows)-5} registrazioni consultabili nel gestionale.',11,False,'gray')
+    sl=deck.slides.add_slide(deck.slide_layouts[6]);rect(sl,0,0,13.333,7.5,'navy');rect(sl,.65,1.12,.13,4.7,'teal');txt(sl,1.02,1.03,11.7,.45,'HCM  /  CONSTRUCTION MANAGEMENT',16,True,'white');txt(sl,1.02,2.0,11.5,1.35,'Weekly HSE Report',46,True,'white');txt(sl,1.05,3.58,11.4,.75,site+'  ·  '+item['technology'],28,False,'white');txt(sl,1.05,4.55,11.2,1.0,f'W{monday.isocalendar().week:02d}  |  {monday:%d/%m/%Y} – {r["days"][-1]:%d/%m/%Y}\nGenerato il {TODAY:%d/%m/%Y}',18,False,'white');txt(sl,1.05,6.68,11.2,.35,'Dati registrati in HCM · Da validare prima della condivisione',12,False,'white')
+    sl=slide('Executive summary','Indicatori della settimana selezionata · registrazioni effettive, non attestazioni di conformità')
+    for i,(lab,v) in enumerate(r['metrics']):kpi(sl,.55+(i%4)*3.1,1.63+(i//4)*1.95,2.95,1.72,lab,v)
+    txt(sl,.6,5.75,12.1,.85,f'Azioni non chiuse al momento dell’estrazione: {len(r["open"])}  |  Scadute: {len(r["overdue"])}  |  Documenti da verificare: {len(r["pending"])}',19,True)
+    sl=slide('Programmazione settimanale','Conteggi attività / segmenti per giorno. X = presenza pianificata, senza quantità di lavoratori.')
+    bars(sl,[day.strftime('%a %d/%m') for day in r['days']],[len(x) for x in r['daily']],.65,1.7,11.8,4.9)
+    sl=slide('Layout operativo · '+map_day.strftime('%d/%m/%Y'),'Punti ricavati dal KMZ; posizioni non attendibili riportate separatamente. Non è rilevazione in tempo reale.')
+    pts=r['layout'].get('points',[]);active=layout_daily(item['planning'],map_day);mapped={};unknown=[]
+    for rr in active:
+        matches=layout_match(rr.get('Area',''),r['layout'])
+        if matches:mapped.setdefault(matches[0]['id'],[]).append(rr)
+        else:unknown.append(rr)
+    rect(sl,.55,1.65,8.0,4.95,'light')
+    if pts:
+        lon=[p['lon'] for p in pts];lat=[p['lat'] for p in pts];cx=(max(lon)+min(lon))/2;cy=(max(lat)+min(lat))/2;cos=max(.1,math.cos(math.radians(cy)));scale=min(7.25/max(.000001,(max(lon)-min(lon))*cos),4.15/max(.000001,max(lat)-min(lat)))
+        for p in pts:
+            x=4.55+(p['lon']-cx)*cos*scale;y=4.1-(p['lat']-cy)*scale;mark=sl.shapes.add_shape(MSO_SHAPE.OVAL,Inches(x-.075),Inches(y-.075),Inches(.15),Inches(.15));mark.fill.solid();mark.fill.fore_color.rgb=color('teal' if p['id'] in mapped else 'gray');mark.line.fill.background();txt(sl,x-.34,y+.09,.68,.26,shorten(p['name'],13),8,True)
+    else:txt(sl,1.1,3.35,6.8,.7,'Layout non configurato',20,False,'gray')
+    txt(sl,8.85,1.72,3.9,.55,f'{len(active)} attività · {len(mapped)} aree localizzate',18,True);txt(sl,8.85,2.45,3.9,.65,f'?  Identificazione non attendibile: {len(unknown)}',16,True,'amber');txt(sl,8.85,3.18,3.9,3.15,'\n'.join(shorten(a.get('Area','')+' · '+a.get('Attività',''),95) for a in unknown[:6]) or 'Nessuna attività non localizzata.',13)
+    sl=slide('Personnel & induction','Partecipazioni registrate per giorno · persone distinte identificate da impresa + ID')
+    bars(sl,[day.strftime('%d/%m') for day in r['days']],[sum(overview_date(x.get('Data'))==day for x in r['induction']) for day in r['days']],.65,1.7,11.8,4.55);txt(sl,.65,6.45,12,.45,f'Totale partecipazioni: {len(r["induction"])}   |   Persone distinte: {overview_people(r["induction"])}',19,True)
+    sl=slide('Controlli e coordinamento','Verifiche registrate nel periodo selezionato')
+    checks=[c for row in r['inspections'] for c in inspection_rows(row)];neg=sum(str(c.get('Esito','')).upper()=='NON CONFORME' for c in checks);vehicle_neg=sum(c.get('Esito')=='NO' for row in r['vehicles'] for c in row.get('Controlli',[]));pjneg=sum(row.get('Esito dichiarato')=='Negativo' for row in r['prejob'])
+    for i,(lab,v) in enumerate([('Controlli HSE',len(checks)),('Risposte HSE non conformi',neg),('Esiti mezzi NO',vehicle_neg),('PJC esito negativo',pjneg)]):kpi(sl,.55+i*3.1,1.65,2.95,1.55,lab,v)
+    txt(sl,.65,3.45,12,.4,'Verbali CSE registrati',17,True);txt(sl,.65,4.02,12,2.65,'\n'.join(shorten(str(x.get('Data',''))+' · '+x.get('Tipo','')+' n. '+str(x.get('Numero',''))+' · '+x.get('Impresa',''),140) for x in r['cse'][:8]) or 'Nessun verbale registrato nel periodo.',15)
+    sl=slide('Action Tracker · snapshot corrente','Stato corrente dell’archivio, non ricostruzione storica alla fine della settimana.')
+    order=sorted(r['open'],key=lambda x:(overview_date(x.get('Scadenza')) or date.max));list_rows(sl,[(str(x.get('Scadenza') or 'Da definire')+' · '+str(x.get('Responsabile') or 'Da assegnare'),x.get('Descrizione','')) for x in order],'Nessuna azione non chiusa registrata.')
+    sl=slide('Eventi HSE & Toolbox Talk','Dati registrati nella settimana; assenza di registrazioni non equivale ad assenza di eventi.')
+    list_rows(sl,[(str(x.get('Data',''))+' · '+str(x.get('Tipo','')),str(x.get('Area',''))+' · '+str(x.get('Descrizione',''))) for x in r['events']+r['toolbox']],'Nessuna registrazione nel periodo.')
+    sl=slide('Look ahead · prossima settimana','Attività programmate per giorno nella settimana seguente.')
+    bars(sl,[(day+timedelta(days=7)).strftime('%d/%m') for day in r['days']],r['lookahead'],.65,1.7,11.8,4.2);txt(sl,.65,6.05,12,.7,'Documenti riconosciuti ancora da verificare: '+str(len(r['pending'])),17,True,'amber')
+    sl=slide('Management attention points','Informazioni integrative inserite dall’operatore; non sono valutazioni automatiche di rischio.')
+    list_rows(sl,[('Punto '+str(i+1),x) for i,x in enumerate(attention.splitlines()) if x.strip()],'Nessun punto integrativo inserito.')
+    out=BytesIO();deck.save(out);return out.getvalue()
+
+def render_management_report(site,d):
+    st.caption('Report PowerPoint 16:9 modificabile. I dati sono ricavati dai registri del cantiere; le azioni riportano lo stato corrente.')
+    ref=st.date_input('Settimana di riferimento',TODAY,key=site+'::report_week');monday=ref-timedelta(days=ref.weekday());days=[monday+timedelta(days=i) for i in range(7)]
+    day=st.select_slider('Giorno da rappresentare nel layout',options=days,value=ref,key=site+'::report_day');attention=st.text_area('Punti di attenzione management (uno per riga)',key=site+'::report_attention')
+    data=smart_report_data(d,monday);st.dataframe(pd.DataFrame(data['metrics'],columns=['Indicatore','Valore']),hide_index=True,use_container_width=True)
+    st.caption(f'Documenti da verificare: {len(data["pending"])} · azioni non chiuse: {len(data["open"])}')
+    try:
+        deck=smart_weekly_pptx(site,d,monday,day,attention);st.download_button('⬇ Scarica Weekly HSE Report · PowerPoint',deck,f'HCM_Weekly_Report_W{monday.isocalendar().week:02d}_{monday}.pptx',mime='application/vnd.openxmlformats-officedocument.presentationml.presentation')
+    except ImportError:st.error('Aggiungere python-pptx a requirements.txt e riavviare.')
+
+
 # v0.11 — read-only summaries; all original registers and persistence remain unchanged.
 def overview_date(value):
     try: return date.fromisoformat(str(value)[:10])
@@ -761,7 +1333,11 @@ def overview_data(page, item, today, monthly=False):
     def chart(title,values,axis='Registrazioni'):
         charts.append((title,values,axis))
     def k(label,value): kpis.append((label,value))
-    if page=='Induction':
+    if page=='Smart Import Center':
+        logs=item.get('smart_import_log',[]);active=[r for r in logs if r.get('Stato')!='Annullato'];k('Documenti registrati',len(active));k('Importati con dati',sum(r.get('Stato')=='Importato' for r in active));k('Da verificare',sum(r.get('Stato')=='Da verificare' for r in active));k('Metadati conservati',sum(r.get('Stato')=='Metadati' for r in active));chart('Documenti per destinazione',overview_counts(r.get('Destinazione','') for r in active),'Documenti');chart('Esito importazioni',overview_counts(r.get('Stato','') for r in logs),'Documenti');note='File originali non archiviati; metadati e documenti in attesa non costituiscono verifiche effettuate.'
+    elif page=='Management Report':
+        k('Registri operativi',len(REGISTERS));k('Registrazioni complessive',sum(len(item[key]) for key in REGISTERS));k('Azioni non chiuse',sum(r.get('Stato')!='Chiusa' for r in item['actions']));chart('Registrazioni disponibili per report', {key:len(item[key]) for key in REGISTERS});note='Il report seleziona il periodo richiesto; questo riepilogo rappresenta lo storico corrente.'
+    elif page=='Induction':
         k('Partecipazioni totali',len(rows)); k('Persone distinte',overview_people(rows)); k('Sessioni',len({r.get('Sessione') for r in rows if r.get('Sessione')})); k('Appaltatori coinvolti',len({company_key(r.get('Appaltatore')) for r in rows if r.get('Appaltatore')}))
         series=overview_series(rows,'Data',monthly); series['TOTALE REGISTRO']=len(rows)
         chart('Persone sottoposte a induction per '+('mese' if monthly else 'giorno'),series,'Partecipazioni'); chart('Partecipazioni per appaltatore',overview_counts(r.get('Appaltatore','') for r in rows),'Partecipazioni')
@@ -851,6 +1427,10 @@ if page=='Home':
     st.subheader('Imprese e POS')
     for company in d['companies']: link('POS · '+company)
     download('Anagrafica',[{'Campo':k,'Valore':v} for k,v in {'Cantiere':site,'Tecnologia':d['technology'],'Contratto':d['contract'],**d['contacts'],'Imprese':', '.join(d['companies'])}.items()],'home')
+elif page=='Smart Import Center':
+    render_smart_import(site,d)
+elif page=='Management Report':
+    render_management_report(site,d)
 elif page=='Archivio documentale':
     for label in ['SharePoint','PSC','PEE','Sinottici','Verbali CSE','Checklist','Induction','Eventi HSE']+['POS · '+c for c in d['companies']]: link(label)
     download('Archivio documentale',[{'Documento':k,'URL':v} for k,v in d['links'].items()],'archive',['Documento','URL'])
@@ -1176,7 +1756,7 @@ elif page=='Configurazione':
     confirm=st.checkbox('Confermo la sostituzione di tutti i cantieri e registri')
     if st.button('Ripristina archivio',disabled=not(uploaded and confirm)):
         try:
-            if uploaded.size>20_000_000: raise ValueError('Backup troppo grande')
+            if uploaded.size>100*1024*1024: raise ValueError('Backup troppo grande')
             restored=normalize(json.loads(uploaded.getvalue()))
         except Exception:
             st.error('Backup non valido. Archivio invariato.')
@@ -1196,6 +1776,10 @@ grant select, update on public.hcm_archive to service_role;
 insert into public.hcm_archive (id) values (1) on conflict do nothing;""",language='sql')
         st.code('HCM_PASSWORD = "password-lunga-e-casuale"\nHCM_SUPABASE_URL = "https://PROGETTO.supabase.co"\nHCM_SUPABASE_SERVICE_ROLE_KEY = "CHIAVE_SERVER_LEGACY"',language='toml')
         st.caption('Accesso con password condivisa: non sostituisce autenticazione aziendale, ruoli, audit e autorizzazioni per dati personali.')
+
+# Show classified source documents in their own section without inflating the operational registers.
+if page not in ('Smart Import Center','Management Report') and page in {v[1] for v in SMART_DEST.values()}:
+    smart_history_view(d,page)
 
 # Save all changed registers and linked actions together in one transaction.
 if encode(st.session_state.sites)!=st.session_state.hcm_saved:
